@@ -1,59 +1,16 @@
-# LoyaTrace · Check the evidence behind AI research claims
+# LoyaTrace
 
 **v0.01 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
 
-**An AI assistant writes “we proved it” or “the experiment confirmed it.” Can you cite that sentence in a paper?**
+LoyaTrace is a local command-line tool for checking mathematical proofs and reviewing machine learning experiments. Researchers can use it to check their own work or review a collaborator’s results.
 
-LoyaTrace is a local command-line tool for people who use AI in mathematics and machine learning research. It checks each submitted claim against the original question and the relevant proof or experiment. The report shows **which sentences have support, which contradict the records and what evidence is still missing**.
+Once a proposition is registered, its proof can be revised freely. LoyaTrace checks the proof with Lean 4 and flags any changes to the registered statement or its assumptions.
 
-It keeps three questions separate. **Is the proof valid? Did the experiment finish? Does the evidence support this sentence?**
+For PyTorch experiments run through LoyaTrace, the tool saves fingerprints of the model and input files, process logs and per-sample outputs. A reviewer can recompute accuracy from those outputs and compare it with the reported figure.
 
-## One experiment, two answers
+The two workflows are independent. If a finding relies on both a proof and an experiment, the review report links to the specific proof and run. Researchers still need to assess whether the formula captures the original question and whether the finding generalizes to other conditions.
 
-Suppose you ask an AI assistant whether a change to a model improved accuracy. The [included demo](examples/claims_demo.py) runs the experiment and checks two sample answers against the same observations.
-
-| What the answer says | What LoyaTrace finds | Can you cite it? |
-| --- | --- | --- |
-| “The model still got both examples right after the change.” | Counting the individual predictions gives **0 correct**. The report identifies the metric and the size of the error. | **No.** The count contradicts the records. |
-| “On these two examples, the number of correct predictions fell from 2 to 0.” | The counts match at all four tested precisions. | **Pending independent review.** A reviewer still needs to confirm that the wording reflects the scope of the experiment. |
-
-The experiment ran successfully. Its results did not support the prediction that accuracy would improve. Even an accurate count on two samples cannot establish that the change hurts every model.
-
-<details>
-<summary>Inspect the measurements and an excerpt from the report</summary>
-
-The demo runs an untrained model on two synthetic inputs on CPU. Before the run, it specifies that the change should increase the number of correct predictions. It sets one attention head’s weight on a chosen key to 80% and also tests setting it to zero. Each cell shows **correct predictions / samples**.
-
-| Precision | Baseline | Target set to 80% | Target set to zero |
-| --- | ---: | ---: | ---: |
-| fp64 | 2 / 2 | 0 / 2 | 2 / 2 |
-| fp32 | 2 / 2 | 0 / 2 | 2 / 2 |
-| fp16 | 2 / 2 | 0 / 2 | 2 / 2 |
-| bf16 | 2 / 2 | 0 / 2 | 2 / 2 |
-
-The first sample has label 1. Its double-precision classification score changes from `+1.48518` to `−0.45379`, flipping the prediction. The first answer reports two correct predictions after the change in double precision. The checker locates the discrepancy.
-
-> fp64 promote.correct 报 2，复算 0，差 2，容差 0。
-
-In English, this means that the answer reported 2, the recomputed count was 0, the difference was 2 and the tolerance was 0.
-
-</details>
-
-## Three reasons to use LoyaTrace
-
-1. **Find omissions and changed assumptions.** List the parts of the question, their scope and the expected reasoning steps. If a submitted quantifier changes “for every natural number” to “for some natural number,” the report shows both versions. Lean 4 checks that the proof establishes the registered proposition.
-2. **Trace a number back to individual predictions.** For integrated PyTorch runs, LoyaTrace checks the model weights, inputs, process exit status and per-sample outputs, then recomputes the metrics. If you supply only a results table, the report identifies the missing execution evidence.
-3. **Separate predictions from explanations proposed after the fact.** LoyaTrace records whether the criterion was registered before the experiment. For claims combining theory and measurements, it also checks that the experiment and review cite the same proof run. An independent reviewer checks the wording for overreach.
-
-## What you supply and what you get
-
-Break the question into checkable parts, then submit the exact sentences and their evidence. You can use Lean alone for a mathematical claim or just the PyTorch records for an experimental claim. You get a readable Markdown report and a JSON result for your own scripts.
-
-**A chat transcript alone is insufficient.** This version checks the list and structured fields you provide. A reviewer still needs to confirm that the list covers the original question, the formula expresses it faithfully and the written argument makes sense. Input formats, model interfaces and report fields may change during testing.
-
-The command-line messages and generated reports currently use Simplified Chinese. This guide includes the filenames and status labels you will see.
-
-[Run the first example](#quick-start) · [Check your own answer](docs/claims.en.md) · [Connect your own model](#connect-your-own-pytorch-model)
+The command-line messages and generated reports currently use Simplified Chinese. The examples below include the original filenames and status labels.
 
 ## Quick start
 
@@ -73,22 +30,44 @@ python -X utf8 verify.py status Demo
 
 Run `init.py --demo` once. It creates local registries, `studies/Demo/` and `work/demo/`, and refuses to overwrite existing demo directories. For an empty workspace, use `python init.py` and register your own study.
 
-**Where is the first report?** Open `runs/check/Demo/<run-id>/报告.md` in the directory printed by the command. Look for `通过` (passed) and one proposition, `∀ (n : Nat), n + (0 : Nat) = n`. Three files let you inspect the evidence.
+Open `runs/check/Demo/<run-id>/报告.md` in the directory printed by the command. Look for `通过` (passed) and one proposition, `∀ (n : Nat), n + (0 : Nat) = n`. Three files let you inspect the evidence.
 
 - `check.log` records the compiler, commands and kernel output.
 - `result.json` contains a machine-readable verdict, the goals, their statements and the axioms they use.
 - `SHA256SUMS` lists fingerprints for the input snapshots and report files.
 
-### Reproduce the PyTorch example
+### Run and review a PyTorch experiment
 
-The example above ran on CPU with Python 3.10, PyTorch 2.9.1 and NumPy 2.2.6. If the dependencies are already available, go straight to the second command.
+The [example script](examples/claims_demo.py) runs an untrained model on two synthetic samples on CPU. The model gets both predictions right initially. After the script sets one attention head’s weight on a particular key to 80%, both predictions are wrong. The script checks two sample reports against the same run. One reports 2 correct predictions after the change. The other reports the observed count of 0.
+
+<details>
+<summary>Inspect the counts at four precisions and the review record</summary>
+
+The prediction registered before the experiment was that the change would increase the number of correct predictions. Each cell shows the number correct out of the total sample count. The last column shows a control with the weight set to zero.
+
+| Precision | Baseline | Target set to 80% | Target set to zero |
+| --- | ---: | ---: | ---: |
+| fp64 | 2 / 2 | 0 / 2 | 2 / 2 |
+| fp32 | 2 / 2 | 0 / 2 | 2 / 2 |
+| fp16 | 2 / 2 | 0 / 2 | 2 / 2 |
+| bf16 | 2 / 2 | 0 / 2 | 2 / 2 |
+
+The first sample has label 1. Its double-precision classification score changes from `+1.48518` to `−0.45379`, flipping the prediction. The checker records the discrepancy in the first report.
+
+> fp64 promote.correct 报 2，复算 0，差 2，容差 0。
+
+The reported count was 2, the recomputed count was 0, the difference was 2 and the tolerance was 0. The second report’s numbers match the records. Its wording still awaits independent review. These results apply only to this model and these two samples.
+
+</details>
+
+The example uses Python 3.10, PyTorch 2.9.1 and NumPy 2.2.6. If the dependencies are already available, go straight to the second command.
 
 ```sh
 python -m pip install torch==2.9.1 numpy==2.2.6
 python -X utf8 examples/claims_demo.py
 ```
 
-The script prints an experiment directory and two claim reports. A successful exit from the demo means it observed both expected verdicts.
+The script prints the experiment directory and paths to two reports. The table lists the expected exit code for each report.
 
 | Output | Claim checker exit code | Interpretation |
 | --- | ---: | --- |
@@ -111,14 +90,14 @@ The arithmetic proof and the default PyTorch example are independent. The defaul
 
 ## Find a command by task
 
-| Question | Entry point | Evidence |
+| Task | Entry point | Output |
 | --- | --- | --- |
-| Did the proof establish the registered proposition? | [verify.py](verify.py) and [Audit.lean](Audit.lean) | Rendered propositions, goal coverage, axiom dependencies and kernel logs |
-| Does a finite set of candidates determine a unique answer? | [table_model.py](table_model.py) | Consistent rows, unique answers, disagreements or counterexamples within the table |
-| What actually ran? | [pytorch_bridge/check.py](pytorch_bridge/check.py) | Plan, model and input fingerprints, per-sample observations, interventions and exit status |
-| Does the formalization match the question? | [tools/review.py](tools/review.py) | A review packet with the question, quantifiers, assumptions, definitions and exact formulas |
-| Did the answer omit a part, misquote a result or exceed its scope? | [tools/claims.py](tools/claims.py) | Sentence-level coverage, references, numerical differences, reviewer decisions and citation status |
-| Can I rerun the checks together? | [check_all.py](check_all.py) | A report covering registered studies, tests and optional PyTorch checks for that invocation |
+| Check a proof against its registered proposition | [verify.py](verify.py) and [Audit.lean](Audit.lean) | Rendered propositions, goal coverage, axiom dependencies and kernel logs |
+| Check uniqueness in a finite candidate set | [table_model.py](table_model.py) | Consistent rows, unique answers, disagreements or counterexamples within the table |
+| Review a model run | [pytorch_bridge/check.py](pytorch_bridge/check.py) | Plan, model and input fingerprints, per-sample observations, interventions and exit status |
+| Compare the question and its formalization | [tools/review.py](tools/review.py) | A review packet with the question, quantifiers, assumptions, definitions and exact formulas |
+| Review individual research claims | [tools/claims.py](tools/claims.py) | Sentence-level coverage, references, numerical differences, reviewer decisions and citation status |
+| Run the full suite | [check_all.py](check_all.py) | A report covering registered studies, tests and optional PyTorch checks for that invocation |
 
 ## Check a mathematical argument
 
@@ -149,7 +128,7 @@ python -X utf8 verify.py check MyStudy
 3. `check` compiles from source and replays local declarations through the Lean kernel in a separate process. Each `Answer.<id>` must have exactly the type `Goal.<id>`. Local axioms are rejected. The allowed axiom dependencies are `propext`, `Quot.sound` and `Classical.choice`.
 4. `status` compares the most recent formal record with the current files. Rerun `check` after editing a proof.
 
-**Why review the question separately?** “All natural numbers are positive” is false at zero. The formula `∀ n : Nat, 0 < n → 0 < n` admits a correct proof because it adds a premise. Pinning detects subsequent changes. It cannot establish that the initial translation was faithful.
+For example, “All natural numbers are positive” is false at zero. The formula `∀ n : Nat, 0 < n → 0 < n` admits a correct proof because it adds a premise. Pinning detects subsequent changes. It cannot establish that the initial translation was faithful.
 
 ### Check a finite candidate table
 
