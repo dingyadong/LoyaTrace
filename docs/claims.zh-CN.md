@@ -1,0 +1,136 @@
+# 从一句回答查到原始证据
+
+**LoyaTrace v0.01 · 正在测试**　|　[返回首页](../README.md) · [English](claims.en.md)
+
+这份指南用两个例子解释怎样核验一句话。第一个例子把一条自然数恒等式绑定到一次具体的 Lean 检查。第二个例子追查一次 PyTorch 干预的答对数。两者只在证据确实相关时才应合并成联合结论。
+
+## 先选证据类型
+
+| `kind` | 适用问题 | 最少需要什么 |
+| --- | --- | --- |
+| `math` | 数学命题是否成立 | 已登记的 `Goal`、指定的正式检查记录、列明的前提与推导步骤 |
+| `experiment` | 指定模型在指定样本上出现了什么现象 | 实验条件、收据、原始读数、指标与容差 |
+| `joint` | 某个理论预测是否与这次实测相符 | 以上两类证据、实验前固定的判据，以及实验和审题共同引用的同一轮证明 |
+
+**先确定原题有哪些子问题。** 给每个子问题分配唯一的 `id`。清单固定后，程序可以标出回答漏掉的编号。如果原始清单本身漏掉一个子问题，必须由审查者比对原文才能发现。
+
+## 例一　从 Lean 报告生成审查材料
+
+先完成[快速上手](../README.md)。在 `verify.py check Demo` 的输出中找到本次 `runs/check/Demo/…` 目录，下面称为 `DEMO_RUN`。请使用实际目录，不能填 `runs/draft/`，也不要凭“最新”二字选择其他轮次。
+
+把下列代码保存为 `work/math_demo.py`，编码为 UTF-8。它会新建 `work/math/` 并生成三份教学用 JSON。若该目录已经存在，请先检查已有材料，脚本不会覆盖它。
+
+```python
+from pathlib import Path
+import sys
+from tools.review import identity
+from verify import ROOT, registry, sha, write_json
+
+run = Path(sys.argv[1]).resolve()
+dest = ROOT / "work/math"
+dest.mkdir(parents=True)
+source = dest / "question.json"
+goal = "Demo.Goal.main"
+q = dict(question="Does adding zero on the right preserve every natural number?",
+         domain="Natural numbers including zero", quantifiers="For every n",
+         premises=["n is a natural number"], conclusion="n + 0 = n",
+         bindings={"Demo": dict(pin=registry()["Demo"], goals=["main"])})
+write_json(source, q)
+step = dict(uses=["P1", goal], target="Apply the registered identity to n")
+claim = dict(id="identity", kind="math", question=q["question"], scope=q["domain"],
+             goals=[goal], witness={goal: "无此要求"}, steps=[step])
+spec = dict(source=source.relative_to(ROOT).as_posix(),
+            source_sha256=sha(source.read_bytes()), claims=[claim])
+write_json(dest / "spec.json", spec)
+
+quote = "Every natural number n satisfies n + 0 = n."
+answer = dict(id="identity", kind="math", goals=[goal], scope=q["domain"],
+              line=1, quote=quote, steps=[dict(step, argument="The checked formula applies to every natural n.")])
+record = dict(report=(run / "报告.md").relative_to(ROOT).as_posix(),
+              receipt_sha256=sha((run / "SHA256SUMS").read_bytes()))
+sub = dict(spec_sha256=identity(spec), text=quote, answers=[answer],
+           frame={k: q[k] for k in ("domain", "quantifiers", "premises")},
+           proof_origin="指定正式存档", proofs={"Demo": record})
+write_json(dest / "submission.json", sub)
+```
+
+在仓库根目录执行，将 `DEMO_RUN` 换成上面记录的路径。
+
+```sh
+python -X utf8 -m work.math_demo "DEMO_RUN"
+python -X utf8 tools/claims.py --spec work/math/spec.json --register
+python -X utf8 tools/review.py work/math/question.json --records work/math/submission.json
+python -X utf8 tools/claims.py --spec work/math/spec.json --submission work/math/submission.json
+```
+
+最后两条命令预计都返回 **2**。第一条生成题意审查材料，第二条生成逐句报告。打开 `runs/claims/<本轮目录>/报告.md`，核对“目标公式已证（指定正式存档）”“待独立复核”和“0 项可引用”是否同时出现。它们分别描述数学证明、审查进度和文字能否引用。
+
+这个例子为了教学同时生成清单和示例答案。实际研究时，研究者应先完成拆题和 `--register`，再请回答者提交正文。请保留以下差别。
+
+| 标识 | 绑定的内容 | 如何取得 |
+| --- | --- | --- |
+| `pin` | 某个课题的登记版本 | `registry.json` 中对应课题的值 |
+| `source_sha256` | 原题文件的确切字节 | `sha(source.read_bytes())` |
+| `spec_sha256` | 按键排序后计算的清单指纹 | `--register` 打印的值或 `identity(spec)` |
+| `receipt_sha256` | 某次存档中 `SHA256SUMS` 文件的字节 | `sha((run / "SHA256SUMS").read_bytes())` |
+| `packet_sha256` | 供审查者确认的材料版本 | 本轮 `blank.json` 中的值 |
+
+同一命题重跑两遍，登记版本可以相同，引用的存档却不同。若实验证据指定了某份证明，审题时也要使用那份证明的路径和收据。
+
+### 亲自试一次拒绝
+
+复制 `work/math/submission.json` 为 `work/math/changed.json`，只把 `frame.quantifiers` 从 `For every n` 改成 `For some n`。保留已登记的原题和证明。
+
+```sh
+python -X utf8 tools/claims.py --spec work/math/spec.json --submission work/math/changed.json
+```
+
+程序应返回 **1**，指出“量词不符”。这是对两个明确字段的比对。只改正文中一个词，同时维持结构化字段不变，仍需审查者阅读原句才能识别这种偷换。
+
+## 例二　复查模型实测
+
+在装有 PyTorch 的环境执行 `python -X utf8 examples/claims_demo.py`。这个[可运行示例](../examples/claims_demo.py)先登记 `promote.correct > baseline.correct`，再调用实验进程。初始预测可以失败，实验记录仍然可以完整有效。
+
+1. 打开 `runs/examples/<本轮目录>/wrong/submission.json`。从 `experiment.directory` 取得它确切引用的实验目录。
+2. 在该目录的 `plan.json` 中核对模型、样本 ID、标签、精度组、干预位置与判据清单。用 `model.exit.json` 和 `model.log` 对照子进程命令、时间、退出码和日志指纹。
+3. 打开 `raw-fp64.json`，在每个 `rows` 元素中核对 `label`、`logit`、`promote.logit` 和 `erase.logit`。标签为 1 时分数须严格大于 0，标签为 0 时须严格小于 0，零分不计正确。
+4. 对照 `result.json` 里的 `groups.fp64.outcomes.promote.correct` 与逐行计数。示例中两行都错，所以正确数是 0。回到逐条报告查看哪一句填了 2。
+5. 用同一解释器执行 `python -X utf8 pytorch_bridge/check.py --audit "RUN_DIR"`，将 `RUN_DIR` 换成实验目录。复算会重新构造模型状态和输入张量的指纹，并检查已存读数。需要新测量时，请重新启动实验。
+
+### 如何接入自己的原题
+
+以示例产生的 `pending/spec.json` 和 `pending/submission.json` 为格式参考。在 `work/` 中另存自己的文件，保留证据目录不动。
+
+- **原题**包括 `question`、`domain`、`quantifiers`、非空 `premises` 列表、`conclusion` 和 `bindings`。与实验关联时另列 `scoring`，并与适配器一致。
+- **子问题**列出 `scope`、`goals`、`witness` 和 `steps`。步骤中的 `P1` 表示第一条前提，`S1` 表示前面的第一步。每步还须包含一个登记的命题或指标，附上 `target`。提交回答时补上 `argument` 写明文字推导。
+- **实验条件**由 [experiment(plan)](../tools/claim_spec.py) 提取。先确定模型、样本及干预位置，明确指标、比较方向、阈值和容差。计数的报数容差必须是 0。
+- **正文**按行保存到 `text`。每个回答用从 1 开始的 `line` 和完整 `quote` 引用一行。每个非空行都要归到一个编号或单独列出的 `conjectures`。独立审查者核对原句是否夹带额外结论。
+- **联合结论**须把相关课题及目标放进原题的 `bindings`，并在 `goals` 中使用 `Study.Goal.name`。将本轮实验 `result.json` 的 `proofs` 原样引用到提交材料。把自然数示例与一个无关的注意力实验放在一起，并不能建立理论与实验的联系。
+
+下面以 `work/spec.json` 和 `work/submission.json` 为例。请在实验完成后，依据该轮收据填写提交材料，再执行最后一步。
+
+```sh
+python -X utf8 tools/claims.py --spec work/spec.json --register
+python -X utf8 pytorch_bridge/check.py --claims-spec work/spec.json
+python -X utf8 tools/claims.py --spec work/spec.json --submission work/submission.json
+```
+
+只在实验开始时提交 `--claims-spec`，才能把这版判据记作“预定判据”。事后引用不同清单只能算“事后观察”。逐条核验读取指定存档，因此实验来源 `execution` 填 `复算旧记录`，数学证明来源 `proof_origin` 填 `指定正式存档`。
+
+## 独立审查与最终判定
+
+让审查者取得逐条报告目录中的 `packet.json` 和 `blank.json`。前者是审查材料，后者是与材料指纹绑定的空白表。逐条审查需要使用 `tools/claims.py` 生成的表，`tools/review.py` 生成的是另一张仅用于审题的表。
+
+审查者在副本中填入 `reviewer`，对每一项给出 `一致` 或 `不一致`，并在 `reason` 中写明具体依据。请审查者通过独立渠道提供完成文件的 SHA-256。将下面的 `TRUSTED_SHA256` 替换为该值。例一可按下面的方式提交意见。
+
+```sh
+python -X utf8 tools/claims.py --spec work/math/spec.json --submission work/math/submission.json --review work/opinion.json --trusted-sha256 TRUSTED_SHA256
+```
+
+| `tools/claims.py` 退出码 | 如何阅读 |
+| ---: | --- |
+| 0 | 本次清单中的各项核对通过。引用时保留原句、证据类型和范围 |
+| 1 | 发现不符、损坏或无效输入。按 `issues` 和逐项差异定位 |
+| 2 | 仍有缺项或待核实事项，例如缺少意见、执行依据或证明 |
+
+逐句查看 `result.json` 中的 `claims[].citable`，同时查看整体退出码和未绑定文字。一个可引用的句子无法替整篇论文背书。外部指纹可比对材料版本，审查者的真实身份与独立性还需要组织流程保障。

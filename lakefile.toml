@@ -1,0 +1,7 @@
+name = "loyatrace"
+# The tool version is tracked in VERSION.
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4.git"
+rev = "v4.36.0"

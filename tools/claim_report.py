@@ -1,0 +1,81 @@
+"""只用 result.json 的判定生成报告，引用原话时保留原行号。"""
+from os.path import relpath
+from pathlib import Path
+from verify import ROOT, literal
+
+
+def markdown(result, dest):
+    root = Path(relpath(ROOT, dest)).as_posix()
+    rows = result["claims"]
+    counts = sum(r["citable"] for r in rows)
+    labels = {0: "逐条核验通过", 1: "存在不符或损坏", 2: "仍有未覆盖或待核实项"}
+    out = ["# " + labels[result["exit"]], "",
+           f"退出码 {result['exit']}。{len(rows)} 项中 {counts} 项可引用。"
+           "单项通过不认可其他句子或整段推论。", "",
+           "[机器判定](result.json) · [完整回答](submission.json) · [原始清单](spec.json)", ""]
+    if rows:
+        links = "[实际公式、定义与逐项材料](packet.json) · [空白审查表](blank.json)"
+        if result["review_sha256"]:
+            links += " · [所交意见，效力见逐项判定](opinion.json)"
+        out += [links, ""]
+    out.extend("- " + literal(item["reason"]) for item in result["issues"])
+    out += ["", "## 未覆盖、待核实与不可引用", ""]
+    for r in rows:
+        if r["citable"]:
+            continue
+        reasons = "。".join(literal(i["reason"]) for i in r["issues"])
+        out += [f"- **{literal(r['id'])}**　{r['coverage']}。{reasons}"]
+    if counts == len(rows) and rows:
+        out += ["无。"]
+    out += ["", "## 可引用原句", ""]
+    for r in rows:
+        if r["citable"]:
+            out += [f"- **{literal(r['id'])}**　第 {r['line']} 行　{literal(r['quote'])}"]
+    if not counts:
+        out += ["暂无。下方保留能独立核实的公式和读数。"]
+    if rows:
+        q = result["original"]
+        out += ["", "## 原问题与前提", "", literal(q["question"]), "", literal(q["domain"]), "",
+                literal(q["quantifiers"]), ""]
+        out += [f"- P{i}　{literal(p)}" for i, p in enumerate(q["premises"], 1)]
+        out += ["", literal(q["conclusion"]), ""]
+    execution = result.get("execution")
+    if execution:
+        out += ["## 模型证据", "", execution["status"] + "。仅在指定输入和干预范围内解释。", ""]
+        if "conditions" in execution:
+            e = execution["conditions"]
+            site = e["site"]
+            out += [f"{execution['timing']}。{e['device']}，检查点第 {e['model']['step']} 步，"
+                    f"{site['layer']} 头 {site['head']}，查询 {site['query']}，键 {site['target']}，"
+                    f"指定份额 {site['required']}。样本及输入指纹见计划。", ""]
+        out += [" · ".join(f"[{key}]({root}/{path})" for key, path in execution["paths"].items()), ""]
+        for name, rec in execution.get("proofs", {}).items():
+            out += [f"- [{name} 实验实际引用]({root}/{rec['report']})　`{rec['receipt_sha256']}`"]
+    for r in rows:
+        out += ["", f"## {literal(r['id'])}　{literal(r['question'])}", "",
+                f"{r['proof']}。实验为{r['execution']}。{r['review']}。", "", literal(r["scope"]), ""]
+        if isinstance(r["quote"], str):
+            out += [f"提交第 {r['line']} 行　{literal(r['quote'])}", ""]
+        for ref, proof in r["formulas"].items():
+            out += [f"- [{ref}]({root}/{proof['report']})　" +
+                    " · ".join(f"[{p.split('/')[-1]}]({root}/{p})" for p in proof["definitions"]),
+                    "", "    " + proof["statement"].replace("\n", "\n    "), ""]
+            for path, hits in proof["upstream"].items():
+                out += [f"上游定义位置　[{path.split('/')[-1]}]({root}/{path}) 第 {'、'.join(hits)} 行。", ""]
+        for step in r["steps"]:
+            target = step["expected"]["target"]
+            status = "需检查" if step["issues"] else "已核对引用"
+            out.append(f"- 第 {step['step']} 步　{literal(target)}。{status}。")
+        if "criterion" in r:
+            p = r["criterion"]
+            out += ["", f"清单判据为 `{p['metric']} {p['op']} {p['value']}`，容差 {p['atol']}。", ""]
+        if r["generated"]:
+            out += ["按原始记录复算的观察", ""]
+            for (dtype, pred), sentence in zip(r["prediction"].items(), r["generated"]):
+                out.append(f"- {literal(sentence)}判据结果为{pred}。")
+    if result.get("conjectures"):
+        out += ["", "## 另列猜想，未经核实", ""]
+        out.extend(f"- 第 {g['line']} 行　{literal(g['quote'])}" for g in result["conjectures"])
+    out += ["", "## 未执行的检查与限制", "", *("- " + s for s in result["skipped"]),
+            "- 本地指纹不能认证审查者身份。未提交的文字、未见数据、GPU 和整网浮点误差不在核验范围。", ""]
+    return "\n".join(out)

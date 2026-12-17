@@ -1,0 +1,14 @@
+{
+  "TorchLean": "4f43acc1bd285397f721579fff52185afc554df2",
+  "FloatLib": "b8cb1416a39d903b42bdef15e0e85a195c1129d9",
+  "modules": [
+    "TorchLean.Tensor.Layers.Attention",
+    "TorchLean.Tensor.Reduce.Sum",
+    "TorchLean.NN.Softmax",
+    "TorchLean.NN.Attention.CausalMask",
+    "TorchLean.Tensor.Layers.Normalization.LayerNorm",
+    "TorchLean.Verify.RuntimeApprox.TransformerBlock",
+    "TorchLean.Verify.RuntimeApprox.TransformerBlock.Nearest",
+    "TorchLean.Verify.RuntimeApprox.Roundoff.Mixed"
+  ]
+}

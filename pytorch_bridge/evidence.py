@@ -1,0 +1,118 @@
+"""绑定研究问题、正式存档和实际执行记录。只用标准库，便于独立检查与负例测试。"""
+import json
+from datetime import datetime
+from pathlib import Path
+import subprocess
+
+from verify import ROOT, load, sha, write_json
+from check_all import evidence
+from .diagnose import analyze, check, TOLERANCE
+
+HERE = Path(__file__).resolve().parent
+QUESTION_SHA256 = "50b7e2bf2d1dc4695af4636a2a0b053a6861c7ace08540e4ab64efcd47449a3b"
+
+
+def digest(obj):
+    return sha(json.dumps(obj, sort_keys=True, allow_nan=False).encode())
+
+
+def contracts(question, pins, scoring, expected=QUESTION_SHA256):
+    check(digest(question) == expected, "题意、前提、量词或对应定理有变更，须重新核对")
+    check(scoring in ("cosine", "softmax") and question["scoring"] == scoring, "打分规则与题意不符")
+    for name, binding in question["bindings"].items():
+        check(name != "model" and pins.get(name) == binding["pin"], f"{name} 非法或不是约定的命题版本")
+        goals = binding["goals"]
+        check(goals and len(set(goals)) == len(goals), f"{name} 命题缺失或重复")
+    return question["bindings"]
+
+
+def proof_record(folder, name, binding):
+    # 与 check_all 共用逐项审计。只认这次子进程首行指向的存档。
+    stdout = (folder / (name + ".log")).read_bytes()
+    receipt = load(folder / (name + ".exit.json"))
+    proc = subprocess.CompletedProcess(receipt["command"], receipt["exit"], stdout)
+    ok, reason = evidence(name, binding["pin"], proc)
+    check(ok, reason)
+    run = stdout.splitlines()[0].decode().split("　")[1]
+    dest = ROOT / run
+    record = load(dest / "result.json")
+    goals = {g["id"]: g["statement"] for g in record["audit"]["goals"]}
+    return dict(report=(dest / "报告.md").relative_to(ROOT).as_posix(),
+                receipt_sha256=sha((dest / "SHA256SUMS").read_bytes()),
+                statements={g: goals[g] for g in binding["goals"]})
+
+
+def execute(folder, tag, argv, plan_hash):
+    started = datetime.now().astimezone().isoformat()
+    with (folder / (tag + ".log")).open("xb") as out:
+        proc = subprocess.run(argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+    write_json(folder / (tag + ".exit.json"), dict(command=argv, plan_sha256=plan_hash,
+               log_sha256=sha((folder / (tag + ".log")).read_bytes()),
+               start=started, end=datetime.now().astimezone().isoformat(), exit=proc.returncode))
+    check(proc.returncode == 0, f"{tag} 退出码 {proc.returncode}，见 {tag}.log")
+
+
+def process_checks(folder, commands, plan_hash):
+    for tag, argv in commands.items():
+        receipt = load(folder / (tag + ".exit.json"))
+        check(receipt["command"] == argv and receipt["plan_sha256"] == plan_hash,
+              f"{tag} 命令或计划不符")
+        start, end = (datetime.fromisoformat(receipt[k]) for k in ("start", "end"))
+        check(type(receipt["exit"]) is int and receipt["exit"] == 0 and start <= end,
+              f"{tag} 未成功执行，退出码 {receipt['exit']}，见 {tag}.log")
+        log = (folder / (tag + ".log")).read_bytes()
+        check(log and receipt["log_sha256"] == sha(log), f"{tag}.log 缺失或已修改")
+
+
+def inspect_rows(raw, plan, dtype):
+    check(raw["dtype"] == dtype and raw["site"] == plan["site"] and raw["ids"] == plan["ids"],
+          "精度、干预位置或预先固定的样本清单不一致")
+    check([r["label"] for r in raw["rows"]] == plan["labels"], "标签或样本数不符")
+    check(raw["model"] == plan["model"], "模型版本与计划不符")
+    for row in raw["rows"]:
+        check(len(row["residual"]) == len(row["attention"]) > 0, "残差或注意力分量缺失")
+    from .adapter import expected_tensors
+    for key, expected in expected_tensors(plan, dtype).items():
+        check(raw.get(key) == expected,
+              f"{dtype} {key} 张量指纹与计划不符，期望 {expected}，实际 {raw.get(key)}")
+    digest(raw)  # 禁止 JSON 的非有限浮点扩展。
+    return analyze(raw)
+
+
+def check_groups(folder, plan):
+    dtypes = plan["dtypes"]
+    check(dtypes and len(set(dtypes)) == len(dtypes) and set(dtypes) <= TOLERANCE.keys(), "精度清单无效")
+    actual = {p.name for p in folder.glob("raw-*.json")}
+    expected = {f"raw-{d}.json" for d in dtypes}
+    check(actual == expected, f"原始精度组不全或多出未申报的组，差异 {sorted(expected ^ actual)}")
+    results = {}
+    log = (folder / "model.log").read_text(encoding="utf-8").splitlines()
+    env = plan["environment"]
+    check(len(log) == 1 + len(dtypes) and log[0] == f"CPU {env['python']} {env['torch']} threads {env['threads']}",
+          "模型日志的运行环境或精度组数不符")
+    for dtype in dtypes:
+        raw = load(folder / f"raw-{dtype}.json")
+        results[dtype] = inspect_rows(raw, plan, dtype)
+        line = f"{dtype} {len(raw['rows'])} {raw['state_sha256']} {raw['inputs_sha256']} {digest(raw)}"
+        check(log[len(results)] == line, f"{dtype} model.log 与原始记录不符")
+    return results
+
+
+def sums(folder):
+    return {p.relative_to(folder).as_posix(): sha(p.read_bytes())
+            for p in sorted(folder.rglob("*")) if p.is_file() and p != folder / "SHA256SUMS"}
+
+
+def seal(folder):
+    return "".join(f"{h}  {f}\n" for f, h in sums(folder).items()).encode()
+
+
+def checked_archive(folder):
+    check(not (folder / "failure.json").exists(), "运行已失败")
+    receipt = (folder / "SHA256SUMS").read_bytes()
+    actual = seal(folder)
+    if receipt != actual:
+        changed = set(receipt.decode().splitlines()) ^ set(actual.decode().splitlines())
+        names = sorted({s.partition("  ")[2] for s in changed})
+        raise ValueError(f"存档被修改或文件缺失 {names}")
+    return load(folder / "plan.json")

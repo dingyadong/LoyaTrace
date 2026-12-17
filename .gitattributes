@@ -1,0 +1,2 @@
+# Pins are byte-sensitive. Keep the same line endings across checkouts.
+* text=auto eol=lf

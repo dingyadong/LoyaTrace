@@ -1,0 +1,114 @@
+"""只做有限数值检查。公式与题意的对应需要另行审核。"""
+from collections import Counter
+import math
+
+# 这是数值一致性检查的绝对容差，不是由 Lean 证明的舍入误差界。
+TOLERANCE = {"fp64": 1e-12, "fp32": 2e-5, "fp16": 0.004, "bf16": 0.035}
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def share(n, gap):
+    # 1 / (1 + n * exp(-gap))，分开计算以免极端负分差溢出。
+    if gap < 0:
+        x = math.exp(gap)
+        return x / (x + n)
+    return 1 / (1 + n * math.exp(-gap))
+
+
+def cosine(q, k):
+    nq, nk = math.hypot(*q), math.hypot(*k)
+    check(nq > 0 and nk > 0 and len(q) == len(k), "余弦定理要求非零且同维的查询和键")
+    return math.fsum(a / nq * (b / nk) for a, b in zip(q, k))
+
+
+def bounds(row, site, dtype):
+    tol = TOLERANCE[dtype]
+    s, w, visible = row["scores"], row["weights"], row["visible"]
+    check(len(s) == len(w) == len(visible) == len(row["keys"]) > 1, "可见键、分数和权重数不符或没有干扰项")
+    check(visible == sorted(set(visible)) and site["target"] in visible, "可见位置重复、乱序或目标被遮蔽")
+    idx = visible.index(site["target"])
+    check(all(math.isfinite(x) for x in s) and all(0 <= x <= 1 for x in w), "分数或份额无效")
+    peak = max(s)
+    exps = [math.exp(x - peak) for x in s]
+    total = math.fsum(exps)
+    discrepancy = max(abs(p - e / total) for p, e in zip(w, exps))
+    check(discrepancy <= tol and abs(math.fsum(w) - 1) <= tol, "实测权重与可见最终分数的 Softmax 不符")
+    n, p = len(s) - 1, site["required"]
+    check(0 < p < 1, "要求的份额须在 0 与 1 之间")
+    gap = s[idx] - max(s[:idx] + s[idx + 1:])
+    floor = share(n, gap)
+    check(w[idx] >= floor - tol, "实测份额低于 注意力份额下界且超过数值容差")
+    data = dict(distractors=n, gap=gap, weight=w[idx], softmax_abs_error=discrepancy,
+                lower=floor, gap_needed=math.log(n) + math.log(p) - math.log1p(-p),
+                gap_sufficient=floor >= p, ceiling=None, required=p)
+    if site["scoring"] == "cosine":
+        g = site["gain"]
+        check(g > 0 and math.isfinite(g), "余弦界要求固定正增益")
+        ref = [cosine(row["query_vector"], k) for k in row["keys"]]
+        error = max(abs(a / g - b) for a, b in zip(s, ref))
+        check(error <= tol, "分数与无偏置单组余弦不符，不能套用余弦界")
+        limit = share(n, 2 * g)
+        check(w[idx] <= limit + tol, "实测份额高于 余弦份额上界 且超过数值容差")
+        data.update(ceiling=limit, score_abs_error_normalized=error)
+    else:
+        check(site["scoring"] == "softmax", "未支持的打分契约")
+    return data
+
+
+def correct(logit, label):
+    check(label in (0, 1) and math.isfinite(logit), "二分类标签或输出无效")
+    return logit * (2 * label - 1) > 0
+
+
+def diagnosis(d, row, tol):
+    # 份额目标只约束指定头的指定键，不等同于任务必须满足的条件。
+    p, w, cap = d["required"], d["weight"], d["ceiling"]
+    base = correct(row["logit"], row["label"])
+    fixed = correct(row["promote"]["logit"], row["label"])
+    if cap is not None and cap + tol < p:
+        return "架构上限低于份额目标"
+    if abs(w - p) <= tol or (cap is not None and abs(cap - p) <= tol):
+        return "数值临界，证据不足"
+    if w < p:
+        if cap is not None and not base and fixed:
+            return "当前头未达到可行份额，干预后答对（训练不足的线索）"
+        return "未达到份额目标，原因证据不足"
+    if not base:
+        return "份额达标仍答错，需检查值向量和后续读取"
+    return "份额达标且答对"
+
+
+def analyze(raw):
+    site, rows = raw["site"], raw["rows"]
+    check(raw["schema"] == 1 and rows, "缺少探针数据或格式不符")
+    check([r["id"] for r in rows] == raw["ids"] and len(set(raw["ids"])) == len(rows),
+          "样本遗漏、重复或顺序改变")
+    tol = TOLERANCE[raw["dtype"]]
+    counts, details = Counter(), []
+    for r in rows:
+        d = bounds(r, site, raw["dtype"])
+        check(r["promote"]["target"] == site["required"] and r["erase"]["target"] == 0,
+              "干预未按预定份额执行")
+        for arm in ("promote", "erase"):
+            a = r[arm]
+            check(abs(a["weight"] - a["target"]) <= tol, "干预后的份额未达要求")
+            check(math.isfinite(a["delta_context"]) and a["delta_context"] >= 0, "干预分量无效")
+            correct(a["logit"], r["label"])
+        d["diagnosis"] = diagnosis(d, r, tol)
+        counts[d["diagnosis"]] += 1
+        details.append(dict(id=r["id"], **d))
+    outcomes = {}
+    for arm in ("baseline", "promote", "erase"):
+        def score(r):
+            return r["logit"] if arm == "baseline" else r[arm]["logit"]
+        changes = [score(r) - r["logit"] for r in rows]
+        good = sum(correct(score(r), r["label"]) for r in rows)
+        outcomes[arm] = dict(correct=good, total=len(rows), accuracy=good / len(rows),
+                             flips=sum((score(r) > 0) != (r["logit"] > 0) for r in rows),
+                             max_abs_delta=max(map(abs, changes)),
+                             mean_abs_delta=math.fsum(map(abs, changes)) / len(rows))
+    return dict(outcomes=outcomes, counts=dict(counts), tolerance=tol, details=details)
