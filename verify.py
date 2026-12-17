@@ -85,6 +85,21 @@ def manifest(folder, inputs):
     return "".join(f"{digest}  {name}\n" for name, digest in sorted(digests.items())).encode()
 
 
+ENV_FILES = ("lean-toolchain", "lake-manifest.json", "torchlean.lock.json")
+
+
+def locked_inputs(files):
+    return {key: files[key].decode("utf-8") for key in ENV_FILES if key in files}
+
+
+def save_environment(folder, files):
+    # 锁里的原始字节已逐项进入 fingerprint。迁移必须另建课题。
+    path = folder / "environment.lock.json"
+    if not path.exists():
+        with path.open("x", encoding="utf-8") as out:
+            json.dump(locked_inputs(files), out, indent=2, ensure_ascii=False)
+
+
 def snapshot(name, table=None, source=None):
     files = {f: (ROOT / f).read_bytes() for f in COMMON}
     if table is not None:
@@ -96,6 +111,7 @@ def snapshot(name, table=None, source=None):
             study = source_snapshot(source)
             pin = fingerprint(study)
             require(registry(SOURCES).get(source) == pin, f"{source} 未登记来源或来源指纹不符")
+            files.update({f: study[f] for f in ENV_FILES if f in study})
             files["Source.lean"] = study["Source.lean"]
             info = metadata(study["study.json"])
             info["scope"] = f"来源课题 {source}，含 Source.lean 的来源登记值为 {pin}。{info['scope']}"
@@ -108,8 +124,15 @@ def snapshot(name, table=None, source=None):
             files[f] = (folder / f).read_bytes()
     # 常规课题不加载模型库。实际导入由 Audit 从编译产物再次核对。
     if re.search(rb"(?m)^[ \t]*import[ \t]+TorchLean\.", files["Spec.lean"]):
-        for f in ("torchlean.lock.json", "torchlean_deps.py"):
-            files[f] = (ROOT / f).read_bytes()
+        files["torchlean_deps.py"] = (ROOT / "torchlean_deps.py").read_bytes()
+        files.setdefault("torchlean.lock.json", b"")
+    if table is None and (folder / "environment.lock.json").exists():
+        locks = load(folder / "environment.lock.json")
+        require(set(locks) == set(locked_inputs(files)) and all(isinstance(v, str) for v in locks.values()),
+                "课题环境锁与依赖集合不一致")
+        files.update({f: data.encode("utf-8") for f, data in locks.items()})
+    elif files.get("torchlean.lock.json") == b"":
+        files["torchlean.lock.json"] = (ROOT / "torchlean.lock.json").read_bytes()
     return files
 
 
@@ -172,6 +195,9 @@ def pin(name, replaces, source=False):
     old, new = table.get(name), fingerprint(files)
     require(old != new, f"该{kind}版本已经登记")
     require(old == replaces, f"变更{kind}需要显式给出 --replaces {old}。请先审查范围和原命题差异。")
+    if not source:
+        save_environment(STUDIES / name, files)
+        require(snapshot(name) == files, "登记期间课题或环境已变化")
     table[name] = new
     tmp = path.with_suffix(".tmp")
     write_json(tmp, table)
@@ -179,26 +205,38 @@ def pin(name, replaces, source=False):
     print(f"已登记{kind} {name}  {info['title']}  {new}，尚未验证新版本。")
 
 
+def package_directory(files):
+    version = files["lean-toolchain"].decode().strip().split(":v")[-1]
+    base = ROOT if version == "4.36.0" else ROOT / "environments" / version
+    return Path(os.getenv("RESEARCH_PACKAGES", base / ".lake/packages")).resolve()
+
+
 def environment(files, log):
     version = files["lean-toolchain"].decode().strip()
+    require(re.fullmatch(r"leanprover/lean4:v[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?", version),
+            "需要固定的 Lean 版本")
     toolchain = version.replace("/", "--").replace(":", "---")
     home = Path(os.getenv("ELAN_HOME", Path.home() / ".elan"))
     lean = Path(os.getenv("RESEARCH_LEAN", home / "toolchains" / toolchain / "bin" /
                           ("lean.exe" if os.name == "nt" else "lean"))).resolve()
-    require(lean.is_file(), f"缺少编译器 {lean}，请按 README 设置 RESEARCH_LEAN")
+    require(lean.is_file(), f"缺少编译器 {lean}，可运行 elan toolchain install {version} 或设置 RESEARCH_LEAN")
     env = os.environ.copy()
     env["LEAN_SYSROOT"] = str(lean.parent.parent)
     env["PATH"] = str(lean.parent) + os.pathsep + env["PATH"]
     libs = []
     if b"Mathlib" in files["Spec.lean"] or "torchlean.lock.json" in files:
-        packages = Path(os.getenv("RESEARCH_PACKAGES", ROOT / ".lake/packages")).resolve()
+        packages = package_directory(files)
         log.write(f"数学库目录 {packages}\n")
         for pkg in decode(files["lake-manifest.json"])["packages"]:
+            require(re.fullmatch(r"[A-Za-z0-9_-]+", pkg["name"]) and re.fullmatch("[0-9a-f]{40}", pkg["rev"]),
+                    "数学库依赖名称或版本无效")
             folder = packages / pkg["name"]
             require((folder / ".git").exists(), f"未找到带版本信息的数学库依赖 {folder}")
             rev = subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"],
                                  text=True, capture_output=True, check=True, timeout=30).stdout.strip()
             require(rev == pkg["rev"], f"{folder.name} 版本不符 {rev}，要求 {pkg['rev']}")
+            dirty = subprocess.check_output(["git", "-C", str(folder), "status", "--porcelain", "-uall"], timeout=30)
+            require(not dirty, f"{folder.name} 有未登记的源码改动")
             log.write(f"{folder.name} {rev}\n")
             lib = folder / ".lake/build/lib/lean"
             if lib.is_dir():
@@ -224,6 +262,7 @@ def certify(files, info, directory, log):
             raise Rejected(f"Lean 退出码 {proc.returncode}\n{output.strip()}")
         return output.strip()
 
+    log.write(f"编译器 SHA256 {sha(lean.read_bytes())}\n")
     version = run("--version")
     require(version.startswith(f"Lean (version {expected},"), f"Lean 版本不匹配 {version}")
     inputs = {f: data for f, data in files.items() if f.endswith(".lean") or f == "decision.txt"}

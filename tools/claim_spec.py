@@ -2,7 +2,7 @@
 from math import isfinite
 from pathlib import Path
 
-from pytorch_bridge.diagnose import TOLERANCE
+from pytorch_bridge.diagnose import tolerance
 from tools.review import FIELDS, identity
 from verify import ROOT, RUNS, decode, identifier, load, registry, require, sha, write_json
 
@@ -19,14 +19,19 @@ def number(x):
 
 def experiment(plan):
     files = plan["inputs"]["files"]
-    return dict(checkpoint_sha256=files[plan["checkpoint"]], data_sha256=files[plan["data"]],
+    assets = {k: v for k, v in files.items() if k.startswith("asset/")}
+    return dict(checkpoint_sha256=files["checkpoint"], data_sha256=files["data"],
+                assets=assets, adapter=plan["adapter"], seed=plan["environment"]["seed"],
+                threads=plan["environment"]["threads"],
                 model=plan["model"], site=plan["site"], ids=plan["ids"], dtypes=plan["dtypes"],
                 device=plan["environment"]["device"], arms=list(ARMS),
-                tolerances={d: TOLERANCE[d] for d in plan["dtypes"]})
+                tolerances={d: tolerance(plan["site"], d) for d in plan["dtypes"]})
 
 
 def validate(spec):
-    blob = (ROOT / spec["source"]).read_bytes()
+    source = (ROOT / spec["source"]).resolve()
+    require(source.is_relative_to(ROOT), "题意文件须位于项目目录内")
+    blob = source.read_bytes()
     require(sha(blob) == spec["source_sha256"], "原始题意文件已换版，请重新核对")
     q = decode(blob)
     require(all(q[k] for k in FIELDS) and isinstance(q["premises"], list), "原问题字段不全")

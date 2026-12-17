@@ -1,4 +1,4 @@
-"""合成数据演示适配器。用自有模型替换本文件，其余探针、干预和复算逻辑不变。"""
+"""合成数据演示适配器。其他模型在 adapters 下单独添加。"""
 from pathlib import Path
 
 import torch
@@ -7,6 +7,9 @@ from torch import nn
 from verify import load
 from .diagnose import check
 from .probe import DTYPES, digest, probe
+from .evidence import QUESTION_SHA256
+
+QUESTION = "pytorch_bridge/question.json"
 
 
 class Attention(nn.Module):
@@ -47,7 +50,6 @@ def configure(plan):
 
 
 def prepared(plan, dtype):
-    torch.manual_seed(0)
     model = DemoModel().to(dtype=DTYPES[dtype])
     weights = load(Path(plan["checkpoint"]))
     model.load_state_dict({k: torch.tensor(v, dtype=DTYPES[dtype]) for k, v in weights.items()}, strict=True)
@@ -68,6 +70,8 @@ def expected_tensors(plan, dtype):
 
 def measure(plan, dtype):
     model, data = prepared(plan, dtype)
-    raw = probe(model, data, plan["site"], dtype)
+    device = plan["environment"]["device"]
+    batches = [(ids, (x.to(device),), y.to(device)) for ids, (x,), y in data]
+    raw = probe(model.to(device), batches, plan["site"], dtype)
     raw["model"] = plan["model"]
     return raw

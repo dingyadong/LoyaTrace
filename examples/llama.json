@@ -1,0 +1,15 @@
+{
+  "adapter": "llama",
+  "device": "auto",
+  "threads": 4,
+  "dtypes": [
+    "fp32"
+  ],
+  "checkpoint": "work/SmolLM2-135M/model.safetensors",
+  "data": "examples/next_token.json",
+  "layer": "model.layers.15",
+  "head": 5,
+  "query": -1,
+  "target": 1,
+  "required": 0.8
+}

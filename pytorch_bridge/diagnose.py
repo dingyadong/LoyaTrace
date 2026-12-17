@@ -25,8 +25,13 @@ def cosine(q, k):
     return math.fsum(a / nq * (b / nk) for a, b in zip(q, k))
 
 
+def tolerance(site, dtype):
+    # 显式记录混合精度 Softmax。FP64 外围计算不代表归一化使用双精度。
+    return max(TOLERANCE[dtype], TOLERANCE[site.get("softmax_dtype", dtype)])
+
+
 def bounds(row, site, dtype):
-    tol = TOLERANCE[dtype]
+    tol = tolerance(site, dtype)
     s, w, visible = row["scores"], row["weights"], row["visible"]
     check(len(s) == len(w) == len(visible) == len(row["keys"]) > 1, "可见键、分数和权重数不符或没有干扰项")
     check(visible == sorted(set(visible)) and site["target"] in visible, "可见位置重复、乱序或目标被遮蔽")
@@ -56,10 +61,32 @@ def bounds(row, site, dtype):
         data.update(ceiling=limit, score_abs_error_normalized=error)
     else:
         check(site["scoring"] == "softmax", "未支持的打分契约")
+        if site.get("task") == "next_token":
+            q, keys = row["query_vector"], row["keys"]
+            length = len(row["input_ids"])
+            end = length if site["query"] == -1 else site["query"] + 1
+            check(visible == list(range(end)) and end <= length, "实际可见键与因果掩码不符")
+            check(len(q) == site["head_dim"] and all(len(k) == len(q) for k in keys), "头维度不符")
+            dots = [[x * y for x, y in zip(q, k)] for k in keys]
+            scale = len(q) ** -0.5
+            error = max(abs(math.fsum(d) * scale - a) / max(1, math.fsum(map(abs, d)) * scale)
+                        for a, d in zip(s, dots))
+            check(error <= TOLERANCE[dtype], "旋转后 QK 与缩放点积分数不符")
+            data.update(score_abs_error_normalized=error)
     return data
 
 
+def choice(logit):
+    if isinstance(logit, list):
+        check(len(logit) >= 2 and all(math.isfinite(x) for x in logit), "类别分数缺失或非有限")
+        return logit.index(max(logit))
+    return int(logit > 0)
+
+
 def correct(logit, label):
+    if isinstance(logit, list):
+        check(type(label) is int and 0 <= label < len(logit), "标签超出词表或类别范围")
+        return choice(logit) == label
     check(label in (0, 1) and math.isfinite(logit), "二分类标签或输出无效")
     return logit * (2 * label - 1) > 0
 
@@ -87,10 +114,19 @@ def analyze(raw):
     check(raw["schema"] == 1 and rows, "缺少探针数据或格式不符")
     check([r["id"] for r in rows] == raw["ids"] and len(set(raw["ids"])) == len(rows),
           "样本遗漏、重复或顺序改变")
-    tol = TOLERANCE[raw["dtype"]]
+    tol = tolerance(site, raw["dtype"])
     counts, details = Counter(), []
     for r in rows:
+        for out in (r, r["promote"], r["erase"]):
+            score = out["logit"]
+            check((isinstance(score, list) and len(score) == site["classes"]) if "classes" in site
+                  else type(score) in (float, int), "输出类别数与预定任务不符")
         d = bounds(r, site, raw["dtype"])
+        if "context_atol" in site:
+            limit = TOLERANCE[raw["dtype"]]
+            check(site["context_atol"][raw["dtype"]] == limit and 0 <= r["context_abs_error"] <= limit,
+                  "投影输入重建误差不合格")
+            d["context_abs_error"] = r["context_abs_error"]
         check(r["promote"]["target"] == site["required"] and r["erase"]["target"] == 0,
               "干预未按预定份额执行")
         for arm in ("promote", "erase"):
@@ -105,10 +141,11 @@ def analyze(raw):
     for arm in ("baseline", "promote", "erase"):
         def score(r):
             return r["logit"] if arm == "baseline" else r[arm]["logit"]
-        changes = [score(r) - r["logit"] for r in rows]
+        changes = [max(abs(a-b) for a,b in zip(score(r), r["logit"])) if isinstance(score(r), list)
+                   else score(r) - r["logit"] for r in rows]
         good = sum(correct(score(r), r["label"]) for r in rows)
         outcomes[arm] = dict(correct=good, total=len(rows), accuracy=good / len(rows),
-                             flips=sum((score(r) > 0) != (r["logit"] > 0) for r in rows),
+                             flips=sum(choice(score(r)) != choice(r["logit"]) for r in rows),
                              max_abs_delta=max(map(abs, changes)),
                              mean_abs_delta=math.fsum(map(abs, changes)) / len(rows))
     return dict(outcomes=outcomes, counts=dict(counts), tolerance=tol, details=details)

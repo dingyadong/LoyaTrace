@@ -9,7 +9,7 @@ from check_all import evidence
 from .diagnose import analyze, check, TOLERANCE
 
 HERE = Path(__file__).resolve().parent
-QUESTION_SHA256 = "50b7e2bf2d1dc4695af4636a2a0b053a6861c7ace08540e4ab64efcd47449a3b"
+QUESTION_SHA256 = "7e7c9233613ccd549507b73aabe001f0c5cc6ce5df86ac910967caaa261abe09"
 
 
 def digest(obj):
@@ -44,12 +44,12 @@ def proof_record(folder, name, binding):
 
 def execute(folder, tag, argv, plan_hash):
     started = datetime.now().astimezone().isoformat()
-    with (folder / (tag + ".log")).open("xb") as out:
-        proc = subprocess.run(argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+    with (folder / (tag + ".log")).open("xb") as out, (folder / (tag + ".stderr")).open("xb") as err:
+        proc = subprocess.run(argv, cwd=ROOT, stdout=out, stderr=err)
     write_json(folder / (tag + ".exit.json"), dict(command=argv, plan_sha256=plan_hash,
                log_sha256=sha((folder / (tag + ".log")).read_bytes()),
                start=started, end=datetime.now().astimezone().isoformat(), exit=proc.returncode))
-    check(proc.returncode == 0, f"{tag} 退出码 {proc.returncode}，见 {tag}.log")
+    check(proc.returncode == 0, f"{tag} 退出码 {proc.returncode}，见 {tag}.log 和 {tag}.stderr")
 
 
 def process_checks(folder, commands, plan_hash):
@@ -59,40 +59,46 @@ def process_checks(folder, commands, plan_hash):
               f"{tag} 命令或计划不符")
         start, end = (datetime.fromisoformat(receipt[k]) for k in ("start", "end"))
         check(type(receipt["exit"]) is int and receipt["exit"] == 0 and start <= end,
-              f"{tag} 未成功执行，退出码 {receipt['exit']}，见 {tag}.log")
+              f"{tag} 未成功执行，退出码 {receipt['exit']}，见 {tag}.log 和 {tag}.stderr")
         log = (folder / (tag + ".log")).read_bytes()
         check(log and receipt["log_sha256"] == sha(log), f"{tag}.log 缺失或已修改")
 
 
-def inspect_rows(raw, plan, dtype):
+def inspect_rows(raw, plan, dtype, expected=None):
     check(raw["dtype"] == dtype and raw["site"] == plan["site"] and raw["ids"] == plan["ids"],
           "精度、干预位置或预先固定的样本清单不一致")
     check([r["label"] for r in raw["rows"]] == plan["labels"], "标签或样本数不符")
     check(raw["model"] == plan["model"], "模型版本与计划不符")
+    if "tokens" in plan:
+        check([r["input_ids"] for r in raw["rows"]] == plan["tokens"], "输入词元序列不符")
     for row in raw["rows"]:
         check(len(row["residual"]) == len(row["attention"]) > 0, "残差或注意力分量缺失")
-    from .adapter import expected_tensors
-    for key, expected in expected_tensors(plan, dtype).items():
-        check(raw.get(key) == expected,
-              f"{dtype} {key} 张量指纹与计划不符，期望 {expected}，实际 {raw.get(key)}")
+    if plan.get("schema") == 2:
+        check(raw["device"] == plan["environment"]["device"], "执行设备不符")
+        check(set(expected) == {"state_sha256", "inputs_sha256"}, "独立张量指纹不全")
+        for key, value in expected.items():
+            check(raw.get(key) == value, f"{dtype} {key} 张量指纹与独立重建不符")
+    check(all(type(r["label"]) is int for r in raw["rows"]), "标签必须是整数")
     digest(raw)  # 禁止 JSON 的非有限浮点扩展。
     return analyze(raw)
 
 
-def check_groups(folder, plan):
+def check_groups(folder, plan, expected=None):
     dtypes = plan["dtypes"]
     check(dtypes and len(set(dtypes)) == len(dtypes) and set(dtypes) <= TOLERANCE.keys(), "精度清单无效")
     actual = {p.name for p in folder.glob("raw-*.json")}
-    expected = {f"raw-{d}.json" for d in dtypes}
-    check(actual == expected, f"原始精度组不全或多出未申报的组，差异 {sorted(expected ^ actual)}")
+    filenames = {f"raw-{d}.json" for d in dtypes}
+    check(actual == filenames, f"原始精度组不全或多出未申报的组，差异 {sorted(filenames ^ actual)}")
     results = {}
     log = (folder / "model.log").read_text(encoding="utf-8").splitlines()
     env = plan["environment"]
-    check(len(log) == 1 + len(dtypes) and log[0] == f"CPU {env['python']} {env['torch']} threads {env['threads']}",
+    header = (f"environment {digest(env)}" if plan.get("schema") == 2 else
+              f"CPU {env['python']} {env['torch']} threads {env['threads']}")
+    check(len(log) == 1 + len(dtypes) and log[0] == header,
           "模型日志的运行环境或精度组数不符")
     for dtype in dtypes:
         raw = load(folder / f"raw-{dtype}.json")
-        results[dtype] = inspect_rows(raw, plan, dtype)
+        results[dtype] = inspect_rows(raw, plan, dtype, expected[dtype] if expected is not None else None)
         line = f"{dtype} {len(raw['rows'])} {raw['state_sha256']} {raw['inputs_sha256']} {digest(raw)}"
         check(log[len(results)] == line, f"{dtype} model.log 与原始记录不符")
     return results

@@ -1,0 +1,10 @@
+adapter: demo
+device: cpu
+threads: 1
+dtypes: ['fp64', 'fp32', 'fp16', 'bf16']
+layer: block
+head: 0
+query: 0
+target: 1
+required: 0.8
+predict: decrease

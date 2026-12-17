@@ -65,7 +65,10 @@ def evidence(name, pin, proc):
 def inputs(pins):
     files = {p for pattern in ("*.py", "*.lean", "*.json", "lean-toolchain", "tests/*.py",
                                "tools/*.py", "pytorch_bridge/*.py", "pytorch_bridge/*.json",
-                               "examples/*.py", "examples/*.json", "lakefile.toml", "studies/*/题意.json")
+                               "examples/*.py", "examples/*.json", "lakefile.toml", "studies/*/题意.json",
+                               "studies/*/environment.lock.json", "pytorch_bridge/adapters/*.py",
+                               "pytorch_bridge/adapters/*.json", "VERSION", "examples/*.yaml",
+                               "loyatrace", "loyatrace.cmd")
              for p in ROOT.glob(pattern)}
     for name in pins:
         files.update((ROOT / "studies" / name).glob("*.lean"))
@@ -73,11 +76,13 @@ def inputs(pins):
     return {p.relative_to(ROOT).as_posix(): sha(p.read_bytes()) for p in sorted(files)}
 
 
-def bridge(python, folder, claims_spec=None):
+def bridge(python, folder, claims_spec=None, config=None):
     """只接收本轮启动的进程返回的目录，再独立复算其全部收据。"""
     cmd = [python, "-B", "-X", "utf8", "pytorch_bridge/check.py"]
     # 清单只在运行前提交。复算只认该轮存档内的计划。
     experiment = [*cmd, "--claims-spec", str(claims_spec)] if claims_spec else cmd
+    if config:
+        experiment = [*experiment, str(config)]
     path = folder / "bridge.log"
     print(f"正在复核　{path.relative_to(ROOT)}", flush=True)
     try:
@@ -100,7 +105,7 @@ def bridge(python, folder, claims_spec=None):
         return False, "未通过"
 
 
-def main(frozen=False, pytorch=None, claims_spec=None):
+def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlean=False):
     start = datetime.datetime.now().astimezone()
     folder = RUNS / "full" / start.strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True)
@@ -109,14 +114,19 @@ def main(frozen=False, pytorch=None, claims_spec=None):
     pins = registry()
     write_json(folder / "registry.json", pins)
     initial = inputs(pins)
+    if experiment:
+        initial["experiment_config"] = sha(experiment.read_bytes())
+        (folder / "experiment.config").write_bytes(experiment.read_bytes())
     write_json(folder / "inputs.json", initial)
     proof = folder / "proof.log"
     print(f"正在复核　{len(pins)} 个登记课题　{proof.relative_to(ROOT)}", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         source = pool.submit(run_step, folder / "source.log", ["tools/check_registry.py"])
         tests = pool.submit(run_step, folder / "tests.log", ["-m", "unittest", "discover", "-s", "tests", "-v"])
+        if torchlean:
+            mask = pool.submit(run_step, folder / "torchlean.log", ["examples/check_causal.py", str(folder)])
         if pytorch:
-            model = pool.submit(bridge, pytorch, folder, claims_spec)
+            model = pool.submit(bridge, pytorch, folder, claims_spec, experiment)
         jobs = {name: pool.submit(run, ["verify.py", "check", name]) for name in pins}
         with proof.open("wb") as log:
             for name, job in jobs.items():
@@ -133,7 +143,7 @@ def main(frozen=False, pytorch=None, claims_spec=None):
     lines.append(f"| 本轮登记课题与存档 | {sum(ok for ok, _ in results)}/{len(pins)} 通过 | [proof.log]({base}/proof.log) |")
     for tag, title, code in (
         ("source", "登记指纹与源码核对", source.result()),
-        ("tests", "证明审计与候选表测试", tests.result()),
+        ("tests", "证明审计、候选表和工具测试", tests.result()),
         ("status", "结束时核对源码与存档", status),
     ):
         path = folder / (tag + ".log")
@@ -150,11 +160,17 @@ def main(frozen=False, pytorch=None, claims_spec=None):
             print(output[-2000:])
         lines.append(f"| {title} | {result} | [{path.name}]({base}/{path.name}) |")
 
+    if torchlean:
+        ok = mask.result() == 0
+        passed = passed and ok
+        lines.append(f"| TorchLean 因果掩码正反例 | {'通过' if ok else '未通过'} | [torchlean.log]({base}/torchlean.log) |")
     if pytorch:
         ok, result = model.result()
         passed = passed and ok
         lines.append(f"| PyTorch 探针与干预、存档复算 | {result} | [bridge.log]({base}/bridge.log) |")
     lines += ["", f"[开始时的登记表]({base}/registry.json) · [本次存档]({base}/summary.md)", ""]
+    if not torchlean:
+        lines += ["本轮未指定 --torchlean，没有额外运行因果掩码正反例。", ""]
     if not pytorch:
         lines += ["本轮未指定 --pytorch，不包含 PyTorch 实验。", ""]
     lines += ["本页只汇总执行检查。未审核 AI 回答或签发中文结论，逐条判定见 tools/claims.py 的独立报告。", ""]
@@ -166,6 +182,8 @@ def main(frozen=False, pytorch=None, claims_spec=None):
         require(pins, "登记表为空")
         require(not changes, "复核期间登记有变动，请重跑。" + "，".join(changes))
         final = inputs(pins)
+        if experiment:
+            final["experiment_config"] = sha(experiment.read_bytes())
         changed = sorted(k for k in initial.keys() | final.keys() if initial.get(k) != final.get(k))
         require(not changed, "复核期间输入有变动，请重跑。" + "，".join(changed))
         lines += [("本轮暂停登记写入。" if frozen else "") +
@@ -191,8 +209,12 @@ if __name__ == "__main__":
     parser.add_argument("--freeze", action="store_true", help="复核期间让新的 pin 等待，退出时自动释放")
     parser.add_argument("--pytorch", metavar="PYTHON", help="额外用此解释器重跑模型对接并复算存档")
     parser.add_argument("--claims-spec", type=Path, help="把已固定的主张和判据纳入本轮实验计划")
+    parser.add_argument("--torchlean", action="store_true", help="额外检查因果掩码正反例")
+    parser.add_argument("--experiment", type=Path, help="本轮要执行的模型配置")
     args = parser.parse_args()
+    if args.experiment and not args.pytorch:
+        parser.error("--experiment 需要 --pytorch")
     if args.claims_spec and not args.pytorch:
         parser.error("--claims-spec 需要 --pytorch")
     with registration_lock() if args.freeze else nullcontext():
-        sys.exit(main(args.freeze, args.pytorch, args.claims_spec))
+        sys.exit(main(args.freeze, args.pytorch, args.claims_spec, args.experiment, args.torchlean))

@@ -1,167 +1,182 @@
-"""重跑指定正式命题和 PyTorch 干预实验，或按存档复算。"""
+"""启动一轮模型实验，或严格核对当前源码、权重、输入、环境与指定存档。"""
 import argparse
+from copy import deepcopy
 from datetime import datetime
-import platform
+import os
 from pathlib import Path
 import sys
 import traceback
 
-import torch
-
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import ROOT, RUNS, hashes, load, registry, sha, snapshot, write_json
-from pytorch_bridge.diagnose import check
-from pytorch_bridge.evidence import (HERE, check_groups, checked_archive,
-                                     contracts, digest, execute, process_checks, proof_record, seal)
-from pytorch_bridge.adapter import configure, sources
+from verify import ROOT, RUNS, hashes, load, registry, snapshot, write_json
+from pytorch_bridge.diagnose import check, TOLERANCE
+from pytorch_bridge.evidence import (check_groups, contracts, digest, execute, proof_record, seal)
+from pytorch_bridge.history import commands, receipts, replay, report, result_for
 from pytorch_bridge.probe import DTYPES
+from pytorch_bridge.runtime import adapter, configure_device, dependency_files, file_hash, locate
 
 
-def commands(folder, plan):
-    python = [sys.executable, "-B", "-X", "utf8"]
-    jobs = {name: [*python, "verify.py", "check", name] for name in plan["bindings"]}
-    jobs["model"] = [*python, str(HERE / "worker.py"), str(folder)]
-    return jobs
-
-
-def inputs(plan):
-    files = [*HERE.glob("*.py"), HERE / "question.json", ROOT / "check_all.py", ROOT / "verify.py",
-             *sources(plan)]
-    if "claims_spec" in plan:
-        files.extend([ROOT / "tools/claim_spec.py", ROOT / "tools/review.py", ROOT / plan["claims_spec"]["source"]])
-    return dict(files={str(f): sha(f.read_bytes()) for f in files},
-                formal={name: hashes(snapshot(name)) for name in plan["bindings"]})
-
-
-def prepare(plan):
-    configure(plan)
-    check(0 < plan["site"]["required"] < 1, "目标份额必须严格介于 0 和 1")
-    check(len(set(plan["dtypes"])) == len(plan["dtypes"]), "精度不得重复")
+def prepare(request, origin=None, overrides=None, *, copies=None):
+    plan = deepcopy(request)
+    plan.update(locate(request, overrides))
+    plan["adapter"] = request.get("adapter", "demo")
+    module = adapter(plan["adapter"])
+    dtypes, site = plan["dtypes"], plan["site"]
+    check(dtypes and len(set(dtypes)) == len(dtypes) and set(dtypes) <= DTYPES.keys(), "精度清单无效")
+    check(all(type(site[k]) is int for k in ("head", "query", "target")) and
+          type(site["required"]) in (float, int) and 0 < site["required"] < 1, "位置或目标份额无效")
+    plan["environment"] = configure_device(request, dtypes, getattr(module, "PACKAGES", ()))
+    plan.update(schema=2, request_sha256=digest(request), origin_sha256=digest(origin),
+                comparison={d: TOLERANCE[d] for d in dtypes})
+    module.configure(plan)
+    site["context_atol"] = {d: TOLERANCE[d] for d in dtypes}
     if "claims_spec" in plan:
         from tools.claim_spec import registered
         frozen = registered(plan["claims_spec"])
         question = load(ROOT / plan["claims_spec"]["source"])
-        plan["bindings"] = contracts(question, registry(), plan["site"]["scoring"], digest(frozen))
+        plan["bindings"] = contracts(question, registry(), site["scoring"], digest(frozen))
     else:
-        question = load(HERE / "question.json")
-        plan["bindings"] = contracts(question, registry(), plan["site"]["scoring"])
+        question = load(ROOT / module.QUESTION)
+        plan["bindings"] = contracts(question, registry(), site["scoring"], module.QUESTION_SHA256)
     plan["question"] = question
-    plan["environment"] = dict(python=sys.version, executable=sys.executable, torch=torch.__version__,
-                               os=platform.platform(), device="cpu", threads=1, deterministic=True)
-    plan["inputs"] = inputs(plan)
+    assets = dependency_files(module, plan)
+    files = {name: file_hash(f) for name, f in assets.items()}
+    if copies:
+        for key, f in assets.items():
+            if key not in ("checkpoint", "data") and not key.startswith("asset/"):
+                dest = copies / key
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(f.read_bytes())
+    plan["inputs"] = dict(files=files, formal={name: hashes(snapshot(name)) for name in plan["bindings"]})
+    plan["tensors"] = {d: module.expected_tensors(plan, d) for d in dtypes}
+    for k in ("checkpoint", "data"):
+        plan[k] = Path(request[k]).name
     if "claims_spec" in plan:
         from tools.claim_spec import match_plan
         plan["claims_sha256"] = match_plan(plan, plan["claims_spec"])
     return plan
 
 
-def assess(folder, plan):
-    request = load(folder / "request.json")
-    check(load(folder / "plan.json") == plan, "运行时计划已变化")
-    files = plan["inputs"]["files"]
-    changed = [p for p in files if not Path(p).is_file() or sha(Path(p).read_bytes()) != files[p]]
-    check(not changed, f"存档已过期，输入有变 {changed}")
-    check(digest(prepare(request)) == digest(plan), "存档已过期，请求、实验计划、环境或正式命题有变")
-    process_checks(folder, commands(folder, plan), digest(plan))
+def assess(folder, plan, overrides=None):
+    request, origin = load(folder / "request.json"), load(folder / "origin.json")
+    check(digest(load(folder / "plan.json")) == digest(plan), "运行时计划已变化")
+    # 重新加载当前源码、模型和数据，独立重建张量指纹。归档的张量值不能替代此步骤。
+    current = prepare(request, origin, overrides)
+    check(digest(current) == digest(plan), "存档已过期，实验输入、张量、源码、计划、环境或正式命题有变")
+    receipts(folder, plan)
     proofs = {name: proof_record(folder, name, entry) for name, entry in plan["bindings"].items()}
-    groups = check_groups(folder, plan)
-    return dict(status="指定检查通过", question_status="题意待独立复核",
-                evidence=dict(proofs="只核对所列 Lean 公式" if proofs else "本轮无数学证明",
-                              groups="仅限指定样本与干预", generalization="证据不足"),
-                plan_sha256=digest(plan), proofs=proofs, groups=groups)
+    return result_for(plan, proofs, check_groups(folder, plan, current["tensors"]))
 
 
-def report(plan, result):
-    site = plan["site"]
-    lines = ["# 指定检查通过，题意待独立复核", "", plan["question"]["question"], "",
-             "[预先固定的问题、前提、样本和参数](plan.json) · [逐行结果](result.json) · [文件指纹](SHA256SUMS)",
-             "", "## 正式命题", ""]
-    for name, p in result["proofs"].items():
-        labels = "、".join("Goal." + g for g in p["statements"])
-        lines.append(f"- [{name}](../../../{p['report']}) 的 {labels} 通过本轮内核检查。")
-    if not result["proofs"]:
-        lines.append("本轮没有绑定 Lean 命题，仅核对数值与实验记录。")
-    lines += ["", "## PyTorch 干预实验", "",
-              f"模型 {plan['model']['name']}，权重 {Path(plan['checkpoint']).name}，"
-              f"输入 {Path(plan['data']).name}，共 {len(plan['ids'])} 行。",
-              "本轮未进行训练。" if plan["model"]["trained"] else "使用未训练的演示模型。", "",
-              f"按零起始编号，{site['layer']} 的头 {site['head']}，查询 {site['query']}，目标键 {site['target']}。"
-              f"在输出投影前把该份额分别指定为 {site['required']:.6g} 和 0，其他键按原比例重分配。"
-              "下表记录答对数和相对基线的最大输出绝对变化。", "",
-              "| 精度及原始记录 | 基线 | 指定份额 | 清零 | 指定份额最大变化 | 清零最大变化 |",
-              "|---|---:|---:|---:|---:|---:|"]
-    for dtype, group in result["groups"].items():
-        b, p, e = (group["outcomes"][k] for k in ("baseline", "promote", "erase"))
-        lines.append(f"| [{dtype}](raw-{dtype}.json) | {b['correct']} | {p['correct']} | {e['correct']} | "
-                     f"{p['max_abs_delta']:.6g} | {e['max_abs_delta']:.6g} |")
-    lines += ["", "[实际进程日志](model.log) · [退出码](model.exit.json)", ""]
-    for dtype, group in result["groups"].items():
-        counts = "，".join(f"{k} {n} 行" for k, n in group["counts"].items())
-        caps = [r["ceiling"] for r in group["details"] if r["ceiling"] is not None]
-        ceiling = f"。实数余弦上限在 {min(caps):.6f} 到 {max(caps):.6f} 之间" if caps else ""
-        lines.append(f"- {dtype} 的绝对容差为 {group['tolerance']}。{counts}{ceiling}。")
-    lines += ["", "## 证据边界", "", plan["question"]["conclusion"],
-              "干预可以越过原打分机制的上限。它测量固定网络对一次内部替换的响应。"
-              "本轮没有训练新模型。浮点容差是实验设置，未证明整网浮点误差界或 GPU 一致性。"
-              "题意、因果解释及任何额外推广均未获自动认证。", ""]
-    return "\n".join(lines)
-
-
-def audit(folder):
-    plan = checked_archive(folder)
-    result = assess(folder, plan)
-    check(result == load(folder / "result.json")
-          and report(plan, result) == (folder / "报告.md").read_text(encoding="utf-8"),
-          "存档结论与逐行重算不符")
-    print("存档与当前输入一致，本次只重算检查项，未重跑实验", folder)
+def audit(folder, overrides=None):
+    plan, saved = replay(folder, verbose=False)
+    check(plan.get("schema") == 2, "旧版存档已过期，历史复算请用 loyatrace audit")
+    result = assess(folder, plan, overrides)
+    check(digest(result) == digest(saved), "存档结论与独立复算不符")
+    print("存档与当前输入、张量和环境一致，未重跑模型", folder)
     return plan, result
 
 
-def run(plan):
+def run(request):
     folder = RUNS / "bridge" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True)
     print("本轮目录", folder, flush=True)
-    write_json(folder / "request.json", plan)
     try:
-        prepare(plan)
+        request = deepcopy(request)
+        for key in ("checkpoint", "data"):
+            path = (ROOT / request[key]).resolve()
+            request[key] = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+        origin = dict(id=folder.name, executable=sys.executable, root=str(ROOT))
+        write_json(folder / "request.json", request)
+        write_json(folder / "origin.json", origin)
+        plan = prepare(request, origin, copies=folder / "source")
         write_json(folder / "plan.json", plan)
-        for tag, argv in commands(folder, plan).items():
-            print("正在运行", tag, flush=True)
+        for tag, argv in commands(plan, origin).items():
+            print("正在运行", tag, plan["environment"]["device"], flush=True)
             execute(folder, tag, argv, digest(plan))
         result = assess(folder, plan)
         (folder / "报告.md").write_text(report(plan, result), encoding="utf-8")
         write_json(folder / "result.json", result)
         (folder / "SHA256SUMS").write_bytes(seal(folder))
+        replay(folder, verbose=False)
     except (Exception, KeyboardInterrupt):
         write_json(folder / "failure.json", dict(status="未通过", traceback=traceback.format_exc()))
         raise
+    for dtype, group in result["groups"].items():
+        print(dtype, "基线、指定、清零答对数", *(group["outcomes"][k]["correct"] for k in
+                                             ("baseline", "promote", "erase")), "/", len(plan["ids"]))
     print(result["status"], result["question_status"], folder / "报告.md")
     return folder
 
 
+def read_config(path):
+    if path.suffix in (".yaml", ".yml"):
+        import yaml
+
+        class Unique(yaml.SafeLoader):
+            def construct_mapping(self, node, deep=False):
+                row = super().construct_mapping(node, deep)
+                check(len(row) == len(node.value), "YAML 配置中有重复键")
+                return row
+
+        return yaml.load(path.read_text(encoding="utf8"), Loader=Unique)
+    return load(path)
+
+
+def request_from(options):
+    opts = vars(options).copy()
+    config = opts.pop("config", None)
+    cfg = read_config(config) if config else {}
+    check(isinstance(cfg, dict) and not cfg.keys() - opts.keys(), "配置有未知字段")
+    cfg.update({k: v for k, v in opts.items() if v is not None})
+    name = cfg.get("adapter", "demo")
+    llama = name == "llama"
+    defaults = dict(layer="model.layers.0" if llama else "block", head=0, query=-1 if llama else 0,
+                    target=0 if llama else 1, required=.8)
+    site = {k: cfg.pop(k, v) for k, v in defaults.items()}
+    cfg.setdefault("dtypes", ["fp32"] if llama else list(DTYPES))
+    cfg.setdefault("checkpoint", "work/SmolLM2-135M/model.safetensors" if llama else "work/demo/model.json")
+    cfg.setdefault("data", "examples/next_token.json" if llama else "work/demo/samples.json")
+    check(isinstance(cfg["dtypes"], list), "dtypes 应为精度数组")
+    spec = cfg.pop("claims_spec", None)
+    prediction = cfg.pop("predict", None)
+    cfg["site"] = site
+    if spec is not None:
+        check(prediction is None, "已有预登记清单时不能另设预测")
+        cfg["claims_spec"] = load(ROOT / spec)
+    if prediction is not None:
+        from tools.quick_review import preregister
+        cfg["claims_spec"] = preregister(prepare(cfg), prediction)
+    return cfg
+
+
+def parser(repeat=False):
+    p = argparse.ArgumentParser(description=__doc__)
+    if repeat:
+        p.add_argument("original", type=Path, help="与本地可信配置重新运行的结果对照")
+    p.add_argument("config", type=Path, nargs=None if repeat else "?", help="本地 JSON 或 YAML 文件")
+    for opt in ("adapter", "checkpoint", "data", "layer", "claims-spec"):
+        p.add_argument("--" + opt)
+    for opt in ("head", "query", "target", "threads", "seed"):
+        p.add_argument("--" + opt, type=int)
+    p.add_argument("--required", type=float)
+    p.add_argument("--dtypes", nargs="+", choices=tuple(DTYPES))
+    p.add_argument("--device", choices=["cpu", "cuda", "auto"])
+    p.add_argument("--predict", choices=["increase", "decrease", "same"])
+    return p
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--audit", type=Path, help="只核验已有存档")
-    parser.add_argument("--claims-spec", type=Path, help="运行前将固定的主张清单和判据写入计划")
-    parser.add_argument("--checkpoint", type=Path, default=ROOT / "work/demo/model.json")
-    parser.add_argument("--data", type=Path, default=ROOT / "work/demo/samples.json")
-    parser.add_argument("--layer", default="block")
-    parser.add_argument("--head", type=int, default=0)
-    parser.add_argument("--query", type=int, default=0)
-    parser.add_argument("--target", type=int, default=1)
-    parser.add_argument("--required", type=float, default=.8)
-    parser.add_argument("--dtypes", nargs="+", choices=tuple(DTYPES), default=list(DTYPES))
-    args = parser.parse_args()
-    if args.audit:
-        if args.claims_spec:
-            parser.error("复算不得替换原计划中的清单")
-        return audit(args.audit.resolve())
-    site = dict(layer=args.layer, head=args.head, query=args.query, target=args.target, required=args.required)
-    plan = dict(checkpoint=str(args.checkpoint.resolve()), data=str(args.data.resolve()),
-                site=site, dtypes=args.dtypes)
-    if args.claims_spec:
-        plan["claims_spec"] = load(args.claims_spec)
-    run(plan)
+    p = parser()
+    p.add_argument("--audit", type=Path)
+    args = p.parse_args()
+    folder = vars(args).pop("audit")
+    if folder:
+        if any(v is not None for v in vars(args).values()):
+            p.error("复算不得替换原计划")
+        return audit(folder.resolve())
+    run(request_from(args))
 
 
 if __name__ == "__main__":

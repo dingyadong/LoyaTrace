@@ -81,7 +81,7 @@ def predict(rule, values, tol):
     left = values[rule["metric"]]
     right = rule["value"] if number(rule["value"]) else values[rule["value"]]
     d, eps = left - right, rule["atol"]
-    if rule["metric"] == "bounds.max_ceiling" and abs(d) <= tol + eps:
+    if (rule["metric"].startswith("bounds.") or str(rule["value"]).startswith("bounds.")) and abs(d) <= tol + eps:
         return "数值临界，待核实"
     ok = {"<": d < -eps, ">": d > eps, "=": abs(d) <= eps,
           "<=": d <= eps, ">=": d >= -eps}[rule["op"]]

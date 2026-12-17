@@ -8,7 +8,7 @@ def markdown(result, dest):
     root = Path(relpath(ROOT, dest)).as_posix()
     rows = result["claims"]
     counts = sum(r["citable"] for r in rows)
-    labels = {0: "逐条核验通过", 1: "存在不符或损坏", 2: "仍有未覆盖或待核实项"}
+    labels = {0: "逐条核验通过", 1: "存在不符或损坏", 2: "仍有未覆盖或待核实项", 4: "仍有未覆盖或待核实项"}
     out = ["# " + labels[result["exit"]], "",
            f"退出码 {result['exit']}。{len(rows)} 项中 {counts} 项可引用。"
            "单项通过不认可其他句子或整段推论。", "",
@@ -45,7 +45,7 @@ def markdown(result, dest):
         if "conditions" in execution:
             e = execution["conditions"]
             site = e["site"]
-            out += [f"{execution['timing']}。{e['device']}，检查点第 {e['model']['step']} 步，"
+            out += [f"{execution['timing']}。{e['device']}，模型 {e['model']['name']}，"
                     f"{site['layer']} 头 {site['head']}，查询 {site['query']}，键 {site['target']}，"
                     f"指定份额 {site['required']}。样本及输入指纹见计划。", ""]
         out += [" · ".join(f"[{key}]({root}/{path})" for key, path in execution["paths"].items()), ""]

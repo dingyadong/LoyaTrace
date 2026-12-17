@@ -143,7 +143,7 @@ def evaluate(spec, sub, blob=None, trusted=None):
             note = None
         adjudicate(row, material, fields, note)
         row["packet_sha256"] = blank["claims"][key]["packet_sha256"]
-        row["citable"] = not row["issues"]
+        row["citable"] = not issues and not row["issues"]
         rows.append(row)
     all_issues = issues + [r for row in rows for r in row["issues"]]
     code = 1 if any(x["code"] == 1 for x in all_issues) else 2 if all_issues else 0
@@ -158,7 +158,7 @@ def evaluate(spec, sub, blob=None, trusted=None):
     return summary, packet, blank
 
 
-def report(dest, spec, sub, blob=None, trusted=None):
+def report(dest, spec, sub, blob=None, trusted=None, *, pending_exit=2):
     dest.mkdir(parents=True)
     write_json(dest / "spec.json", spec)
     write_json(dest / "submission.json", sub)
@@ -171,6 +171,8 @@ def report(dest, spec, sub, blob=None, trusted=None):
     except BAD_RECORD as exc:
         summary = dict(exit=1, issues=[issue(f"无法读取原题或回答 {exc}")], claims=[],
                        skipped=["输入无效，未通过核验。"])
+    if summary["exit"] == 2:
+        summary["exit"] = pending_exit
     write_json(dest / "result.json", summary)
     (dest / "报告.md").write_text(markdown(summary, dest), encoding="utf-8")
     return summary["exit"]

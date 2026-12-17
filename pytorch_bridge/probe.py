@@ -1,8 +1,8 @@
-"""支持拼接 QKV 和输出投影的注意力块。分数与权重来自真实 forward 的返回值。"""
+"""采集实际前向中的注意力、值向量和投影。允许适配器指定分离投影和位置编码。"""
 import hashlib
 import torch
 
-from .diagnose import bounds, check
+from .diagnose import TOLERANCE, bounds, check
 from .intervene import run_arm
 
 DTYPES = {"fp64": torch.float64, "fp32": torch.float32,
@@ -19,68 +19,82 @@ def digest(tensors):
 
 @torch.inference_mode()
 def probe(model, batches, site, dtype, *, logits=lambda out: out[0],
-          attention=lambda out: (out[1], out[2])):
-    """batches 的每项为 (唯一 ID 列表, 模型位置参数元组, 二分类标签)。"""
+          attention=lambda out: (out[1], out[2]), extra=None, extract=None):
+    """batches 的每项为 (唯一 ID 列表, 模型位置参数元组, 整数标签)。"""
     check(not any(m.training for m in model.modules()), "探针要求整个模型处于 eval 模式")
     block = model.get_submodule(site["layer"])
-    qkv, proj = block.get_submodule(site["qkv"]), block.get_submodule(site["proj"])
+    proj = block.get_submodule(site["proj"])
+    modules = dict(block=block, proj=proj)
+    modules.update(extra if extra is not None else {"qkv": block.get_submodule(site["qkv"])})
+    device = next(model.parameters()).device
+    check(all(t.device == device for t in model.state_dict().values()), "模型跨设备，不支持此布局")
     heads, head, query, target = [site[k] for k in ("heads", "head", "query", "target")]
-    check(0 <= head < heads and min(query, target) >= 0, "头或位置越界")
+    check(0 <= head < heads and target >= 0 and (query >= 0 or query == -1 and site.get("task") == "next_token"), "头或位置越界")
     data = list(batches)
     ids = [i for names, _, _ in data for i in names]
     check(ids and len(ids) == len(set(ids)), "没有样本或样本标识重复")
-    raw = dict(schema=1, dtype=dtype, site=site, ids=ids, rows=[],
+    raw = dict(schema=1, device=device.type, dtype=dtype, site=site, ids=ids, rows=[],
                state_sha256=digest(model.state_dict().items()),
                inputs_sha256=digest((str((names, i)), t) for names, args, y in data
                                     for i, t in enumerate((*args, y))))
     for names, args, labels in data:
         size = len(names)
         check(labels.shape == (size,), "标签数不匹配")
+        check(all(t.device == device for t in (*args, labels)), "模型与输入设备不同")
         taps = {}
 
         def forward():
             result = logits(model(*args))
-            check(result.shape == (size,) and torch.isfinite(result).all().item(),
-                  "需要每个输入一个有限的二分类分数")
+            shape = (size, site["classes"]) if "classes" in site else (size,)
+            check(result.shape == shape and result.device == device and torch.isfinite(result).all().item(),
+                  "模型输出形状、设备或有限性不符")
             return result
 
         def tap(name):
             def save(module, inputs, output):
                 check(name not in taps, "指定层重复调用，无法唯一定位")
-                taps[name] = inputs[0], output
+                taps[name] = inputs[0] if inputs else None, output
             return save
 
-        handles = [m.register_forward_hook(tap(name)) for name, m in
-                   (("block", block), ("qkv", qkv), ("proj", proj))]
+        handles = [m.register_forward_hook(tap(name)) for name, m in modules.items()]
         try:
             baseline = forward()
         finally:
             for handle in handles:
                 handle.remove()
-        check(set(taps) == {"block", "qkv", "proj"}, "目标层未实际执行")
+        check(taps.keys() == modules.keys(), "目标层未实际执行")
         residual, output = taps["block"]
         context, component = taps["proj"]
-        scores, weights = attention(output)
-        packed = taps["qkv"][1]
-        check(all(t.dtype == DTYPES[dtype] for t in (packed, scores, weights, context,
-                                                     component, residual, baseline)), "运行精度不符")
-        check(packed.ndim == 3 and packed.size(-1) % (3 * heads) == 0, "需要拼接的 QKV")
-        q, k, v = [t.unflatten(-1, (heads, -1)).transpose(1, 2) for t in packed.chunk(3, -1)]
+        if extract is None:
+            scores, weights = attention(output)
+            packed = taps["qkv"][1]
+            check(packed.ndim == 3 and packed.size(-1) % (3 * heads) == 0, "需要拼接的 QKV")
+            q, k, v = [t.unflatten(-1, (heads, -1)).transpose(1, 2) for t in packed.chunk(3, -1)]
+        else:
+            q, k, v, scores, weights = extract(taps)
+        check(all(t.dtype == DTYPES[dtype] and t.device == device for t in
+                  (q, k, v, scores, weights, context, component, residual, baseline)), "运行精度或设备不符")
+        check(q.shape == k.shape == v.shape and q.shape[:2] == (size, heads), "Q、K、V 展开形状不一致")
         length = q.size(2)
         check(scores.shape == weights.shape == (size, heads, length, length)
               and max(query, target) < length, "分数、权重形状或查询位置错误")
-        check(torch.equal((weights @ v).transpose(1, 2).flatten(-2), context),
-              "实际投影输入与返回权重乘 V 不一致")
+        reconstructed = (weights @ v).transpose(1, 2).flatten(-2)
+        check(context.shape == reconstructed.shape, "实际投影输入形状错误")
+        errors = (reconstructed.double() - context.double()).abs().flatten(1).amax(1)
+        check(site["context_atol"][dtype] == TOLERANCE[dtype] and (errors <= TOLERANCE[dtype]).all().item(),
+              "权重乘 V 与实际投影输入的误差超过事先固定的绝对容差")
         ws, ss = weights[:, head, query], scores[:, head, query]
         base_rows = []
         for j, key in enumerate(names):
             keep = ~ss[j].isneginf()
             check((ws[j, ~keep] == 0).all().item(), "遮蔽位置权重非零")
-            row = dict(id=key, label=labels[j].item(), logit=baseline[j].item(),
+            row = dict(id=key, label=labels[j].item(), logit=baseline[j].tolist(), context_abs_error=errors[j].item(),
                        visible=keep.nonzero().flatten().tolist(), scores=ss[j, keep].tolist(),
                        weights=ws[j, keep].tolist(), query_vector=q[j, head, query].tolist(),
                        keys=k[j, head, keep].tolist(), residual=residual[j, query].tolist(),
                        attention=component[j, query].tolist())
+            if site.get("task") == "next_token":
+                row["input_ids"] = args[0][j].tolist()
             bounds(row, site, dtype)
             base_rows.append(row)
         check(torch.equal(forward(), baseline), "移除探针后基线无法精确复现")

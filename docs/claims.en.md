@@ -1,6 +1,8 @@
 # Trace a sentence back to its evidence
 
-**LoyaTrace v0.01 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
+**LoyaTrace v0.02 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
+
+The examples here call the original scripts directly. For a single measured comparison, use [the unified CLI](../README.en.md#check-a-measurement). Pending review returns 4 through that entry point.
 
 This guide follows two sentences. The first cites a Lean check of an identity on natural numbers. The second reports the number of correct predictions after a PyTorch intervention. A joint claim needs a reason to connect the particular theorem to the particular measurement.
 

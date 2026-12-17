@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.01 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
+**v0.02 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
 
 LoyaTrace is a local command-line tool for checking mathematical proofs and reviewing machine learning experiments. Researchers can use it to check their own work or review a collaborator’s results.
 
@@ -14,81 +14,111 @@ The command-line messages and generated reports currently use Simplified Chinese
 
 ## Quick start
 
-Run the commands from the repository root. You need Git, Python and Lean 4. A dedicated Python 3.10 environment is a good starting point. Use Lean **4.36.0**, as specified in [lean-toolchain](lean-toolchain). The basic proof example needs only the Python standard library and the libraries bundled with Lean. PyTorch and NumPy are optional for the math workflow.
+From the repository root, use Python 3.10 or later. On Windows, `.\loyatrace.cmd` prefers `work/.venv` and otherwise uses the active Python. On Linux and macOS, use `sh loyatrace`. The `doctor` command lists available tools. Reading an archived experiment only requires the Python standard library.
 
 ```sh
-git clone https://github.com/dingyadong/LoyaTrace.git
-cd LoyaTrace
+python loyatrace.py --version
+python loyatrace.py doctor
+python loyatrace.py init --demo --config experiment.json
+```
+
+Run initialization once. It creates local registries, `studies/Demo/`, synthetic inputs in `work/demo/` and an editable config. It refuses to overwrite existing examples. Existing users can use [demo.json](examples/demo.json) directly. To start with an empty workspace, run `python loyatrace.py init`.
+
+### Check a proof
+
+Install the version in [lean-toolchain](lean-toolchain) using the Lean version manager `elan`.
+
+```sh
 elan toolchain install leanprover/lean4:v4.36.0
-lean --version
-python -X utf8 init.py --demo
-python -X utf8 verify.py check Demo
-python -X utf8 verify.py status Demo
+python loyatrace.py prove Demo
+python loyatrace.py status Demo
 ```
 
-`elan` manages Lean toolchains. Skip the installation step if the pinned toolchain is already available. On Windows, run `$env:PYTHONUTF8 = "1"` in PowerShell first to enable UTF-8 for child processes as well.
+Open `报告.md` in the directory printed by the command and check the formula `∀ (n : Nat), n + (0 : Nat) = n`. The same directory contains the compiler and kernel log in `check.log`, the verdict in `result.json` and file fingerprints in `SHA256SUMS`.
 
-Run `init.py --demo` once. It creates local registries, `studies/Demo/` and `work/demo/`, and refuses to overwrite existing demo directories. For an empty workspace, use `python init.py` and register your own study.
+### Check a measurement
 
-Open `runs/check/Demo/<run-id>/报告.md` in the directory printed by the command. Look for `通过` (passed) and one proposition, `∀ (n : Nat), n + (0 : Nat) = n`. Three files let you inspect the evidence.
-
-- `check.log` records the compiler, commands and kernel output.
-- `result.json` contains a machine-readable verdict, the goals, their statements and the axioms they use.
-- `SHA256SUMS` lists fingerprints for the input snapshots and report files.
-
-### Run and review a PyTorch experiment
-
-The [example script](examples/claims_demo.py) runs an untrained model on two synthetic samples on CPU. The model gets both predictions right initially. After the script sets one attention head’s weight on a particular key to 80%, both predictions are wrong. The script checks two sample reports against the same run. One reports 2 correct predictions after the change. The other reports the observed count of 0.
-
-<details>
-<summary>Inspect the counts at four precisions and the review record</summary>
-
-The prediction registered before the experiment was that the change would increase the number of correct predictions. Each cell shows the number correct out of the total sample count. The last column shows a control with the weight set to zero.
-
-| Precision | Baseline | Target set to 80% | Target set to zero |
-| --- | ---: | ---: | ---: |
-| fp64 | 2 / 2 | 0 / 2 | 2 / 2 |
-| fp32 | 2 / 2 | 0 / 2 | 2 / 2 |
-| fp16 | 2 / 2 | 0 / 2 | 2 / 2 |
-| bf16 | 2 / 2 | 0 / 2 | 2 / 2 |
-
-The first sample has label 1. Its double-precision classification score changes from `+1.48518` to `−0.45379`, flipping the prediction. The checker records the discrepancy in the first report.
-
-> fp64 promote.correct 报 2，复算 0，差 2，容差 0。
-
-The reported count was 2, the recomputed count was 0, the difference was 2 and the tolerance was 0. The second report’s numbers match the records. Its wording still awaits independent review. These results apply only to this model and these two samples.
-
-</details>
-
-The example uses Python 3.10, PyTorch 2.9.1 and NumPy 2.2.6. If the dependencies are already available, go straight to the second command.
+Use an environment with PyTorch and NumPy. Local tests used Python 3.10, PyTorch 2.9.1 and NumPy 2.2.6. The optional [YAML example](examples/demo.yaml) also needs PyYAML.
 
 ```sh
-python -m pip install torch==2.9.1 numpy==2.2.6
-python -X utf8 examples/claims_demo.py
+python loyatrace.py run examples/demo.json
+python loyatrace.py audit "RUN_DIR"
+python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0
 ```
 
-The script prints the experiment directory and paths to two reports. The table lists the expected exit code for each report.
+Replace `RUN_DIR` with the experiment directory printed by the first command. The example registers a predicted drop in the number of correct answers before measuring the baseline, the assigned weight and the zero weight. The untrained model gets 2, 0 and 2 of the two examples right. The review command fills in the evidence references, counts and draft sentence. Omit both numbers for an observed summary. Try `--after 2` to see an incorrect count rejected.
 
-| Output | Claim checker exit code | Interpretation |
-| --- | ---: | --- |
-| `runs/examples/<run-id>/pending/报告.md` | 2 | Measurements match. Independent review is still pending. |
-| `runs/examples/<run-id>/wrong/报告.md` | 1 | The reported fp64 count conflicts with the raw observations. |
-
-To run just the probe and interventions, choose a layer, head, query and key. The indices are zero-based.
+Matching counts give **exit code 4, independent review pending**. You can use the measurement report immediately. To approve specific wording for citation, an independent reviewer must still check the question, quantifiers, reasoning and scope. The reviewer saves a separate copy of `blank.json`, provides reasons and communicates its digest independently. When using `--quote`, supply the two numbers claimed in the sentence. The software does not infer its meaning.
 
 ```sh
-python -X utf8 pytorch_bridge/check.py --layer block --head 0 --query 0 --target 1 --required 0.8 --dtypes fp64 fp32 fp16 bf16
+python loyatrace.py hash "opinion.json"
+python loyatrace.py review --packet "REVIEW_DIR" --opinion "opinion.json" --trusted-sha256 "SHA256"
 ```
 
-Replace `RUN_DIR` with the path printed after `本轮目录`. Keep the interpreter, source files, environment and input paths unchanged. The audit checks the archive and recomputes the metrics without running another model forward pass.
+Use the relevant directory under `runs/claims/` for `REVIEW_DIR`. Obtain `SHA256` through a trusted independent channel. See the [claim review guide](docs/claims.en.md) for multi-claim reviews.
+
+### Try a pretrained language model
+
+The [sample config](examples/llama.json) selects SmolLM2-135M. The download script fetches a pinned configuration, tokenizer and single weight file, verifying all three SHA256 values. Existing files are verified in place. Inference uses only local files under `work/SmolLM2-135M/`.
 
 ```sh
-python -X utf8 pytorch_bridge/check.py --audit "RUN_DIR"
+python -m pip install transformers==4.57.3 tokenizers==0.22.2 safetensors==0.8.0
+python examples/fetch_model.py
+python loyatrace.py run examples/llama.json
+python loyatrace.py reproduce "RUN_DIR" examples/llama.json --device cpu
 ```
 
-The arithmetic proof and the default PyTorch example are independent. The default experiment has an empty `bindings` object in [question.json](pytorch_bridge/question.json), so the report explicitly says it has no associated Lean proof. See the [claim review guide](docs/claims.en.md) to associate relevant theorems and criteria with a run in advance.
+The last token of each of the [six texts](examples/next_token.json) is held out as the label. The report compares vocabulary scores, first choices and correct counts for three conditions. The zero-based layer is `model.layers.15`, the head is 5 and `query=-1` selects the last input token. The interventions assign key 1 a share of 0.8 or 0. The default precision is fp32. Both model examples are standalone experiments with no Lean theorem attached.
+
+To compare counts, add `--predict same`, `--predict increase` or `--predict decrease` before running the experiment. Use `review --from-run "RUN_DIR"` on that new run. The review checks the predicted direction and reported counts separately. Predictions cannot be added retroactively.
+
+## Moving and reproducing runs
+
+| Goal | Append to `python loyatrace.py` | Evidence |
+| --- | --- | --- |
+| Read an archive | `audit RUN_DIR` or `report RUN_DIR` | Check inventory, plan, process receipts, rows and recomputed results without the original device. Optionally supply an independent digest of `SHA256SUMS` with `--trusted-sha256`. |
+| Check current inputs | `audit RUN_DIR --current` | Additionally check the current code, model, data and environment. Rebuild tensor fingerprints without running inference. Use `--checkpoint PATH --data PATH` to relocate inputs. |
+| Run again | `reproduce RUN_DIR CONFIG --device cuda` | Run a trusted local config and compare every sample. Archived programs are never executed by this command. |
+| Compare two runs | `compare FIRST SECOND` | Require matching model, data, tensor fingerprints, conditions, seed, source and precision groups. Report environment changes. Reusing a run is rejected. |
+| Export one run | `archive RUN_DIR --level light` | Export only that run. The `full` option adds the checked model and data. Check your sharing rights first. |
+| Inspect a package | `inspect PACKAGE.zip --trusted-sha256 SHA256` | Verify the package and its members without extracting or executing any files. |
+
+`auto` selects CUDA when available and otherwise CPU. You can require `--device cpu` or `--device cuda`, and set `--threads 4 --seed 0 --dtypes fp32 fp16 bf16 fp64`. Failure to satisfy an explicit device, precision, driver metadata or determinism requirement stops the run. CUDA uses the current default visible device, records the GPU, capability, driver, CUDA, cuDNN and PyTorch versions, and disables TF32. Each new device needs testing.
+
+The predeclared absolute comparison thresholds are `1e-12` for fp64, `2e-5` for fp32, `0.004` for fp16 and `0.035` for bf16. A changed prediction, correctness flag or key decision on any sample, or a numerical discrepancy exceeding its limit, fails comparison. Matching total counts alone are insufficient. The Llama example uses fp32 Softmax, which affects the within-run probability check. Paired interventions still require exact baseline equality.
+
+Complete v0.01 experiment directories can be audited historically. They lack the source snapshots and comparison criteria of v0.02, so strict comparison needs new runs. Paths within the project are relative. Original locations are retained as provenance. Historical audits do not visit those paths.
+
+## Managing Lean versions
+
+Pinning creates `studies/NAME/environment.lock.json` with the Lean toolchain and dependency locks. For a legacy study, run `lock` **before changing global defaults**. Only an environment matching the original registration can be locked. If necessary, recover the original files from a trusted archive first.
+
+```sh
+python loyatrace.py lock Demo
+python loyatrace.py prove Demo --original-env
+elan toolchain install leanprover/lean4:v4.37.0
+python loyatrace.py prove Demo --lean 4.37.0
+python loyatrace.py migrate Demo --lean 4.37.0
+python loyatrace.py archive Demo --level offline
+```
+
+`prove Demo` uses the pinned version by default. `--lean` checks both versions in isolated directories. See `runs/migration/` for each log, goal and axiom list. `migrate` requires both checks to pass and displayed goals and axioms to match. It registers and checks a new copy, `Demo_v4_37_0`, preserving the original. Definition semantics still require review. A pinned compiler may stop working on future operating systems.
+
+For a new version with external dependencies, prepare `environments/X.Y.Z/lake-manifest.json`, the matching `.lake/packages/` and, if needed, `torchlean.lock.json`. Then run `python torchlean_deps.py --lean X.Y.Z`. Version 4.36.0 uses the original cache at the project root. Missing versions, wrong commits, modified source or a mismatch in the TorchLean artifact inventory block verification.
+
+A `light` study archive contains the formal run, sources and locks. `full` adds tracked dependency sources. `offline` includes built libraries and the platform-specific Lean toolchain and can occupy several GB. It excludes the operating system, Python environment and full Git history. External dependencies still need revision checks after restoration. Restore executables only from trusted sources.
+
+For a **trusted archive from the same platform with no external Lean libraries**, you can recompile without installing the original Lean version. Obtain the ZIP digest independently. This command runs the archived compiler and Lean code.
+
+```sh
+python loyatrace.py recheck-offline PACKAGE.zip --trusted-sha256 SHA256
+```
+
+It verifies the original statement, compiler digest and complete kernel result in a temporary directory. Reports go to `runs/offline/` without changing the registry. For Mathlib and TorchLean, restore the pinned Git dependencies and use `prove NAME --original-env`.
 
 ## Find a command by task
+
+Use `python loyatrace.py --help`. Exit codes are `0` for the requested operation completed, `1` for failure or rejection, `2` for command-line usage errors, `3` for a verified finite-table counterexample and `4` for pending review. Older scripts retain their own codes. The table links to the implementations.
 
 | Task | Entry point | Output |
 | --- | --- | --- |
@@ -104,7 +134,7 @@ The arithmetic proof and the default PyTorch example are independent. The defaul
 Write down the object of study, domain, quantifiers, assumptions and intended conclusion. Then create a study.
 
 ```sh
-python -X utf8 verify.py new MyStudy
+python loyatrace.py new MyStudy
 ```
 
 Edit the three files in `studies/MyStudy/`. The template deliberately leaves the proof unfinished with `done`. Expect a failed check until you supply the proof.
@@ -118,38 +148,38 @@ Edit the three files in `studies/MyStudy/`. The template deliberately leaves the
 For example, to claim that every positive natural number is less than twice itself, [Under](Framework.lean) asks for a witness satisfying the assumptions and a proof for every admissible input. To disprove a universal claim, `Refute` asks for an object satisfying all the assumptions and violating the conclusion.
 
 ```sh
-python -X utf8 verify.py draft MyStudy
-python -X utf8 verify.py pin MyStudy
-python -X utf8 verify.py check MyStudy
+python loyatrace.py draft MyStudy
+python loyatrace.py pin MyStudy
+python loyatrace.py prove MyStudy
 ```
 
 1. `draft` is for iteration. Ask a reviewer to compare the formula with the question. In particular, look for a universal quantifier replaced by an existential one, or an extra assumption that already implies the conclusion.
 2. `pin` freezes the statement, scope, base definitions and relevant versions. The proof can still change. For a different research question, use a new study so the two versions can be compared. An in-place change requires `--replaces` and the previous fingerprint.
-3. `check` compiles from source and replays local declarations through the Lean kernel in a separate process. Each `Answer.<id>` must have exactly the type `Goal.<id>`. Local axioms are rejected. The allowed axiom dependencies are `propext`, `Quot.sound` and `Classical.choice`.
-4. `status` compares the most recent formal record with the current files. Rerun `check` after editing a proof.
+3. `prove` compiles from source and replays local declarations through the Lean kernel in a separate process. Each `Answer.<id>` must have exactly the type `Goal.<id>`. Local axioms are rejected. The allowed axiom dependencies are `propext`, `Quot.sound` and `Classical.choice`.
+4. `status` compares the most recent formal record with the current files. Rerun `prove` after editing a proof.
 
 For example, “All natural numbers are positive” is false at zero. The formula `∀ n : Nat, 0 < n → 0 < n` admits a correct proof because it adds a premise. Pinning detects subsequent changes. It cannot establish that the initial translation was faithful.
 
 ### Check a finite candidate table
 
 ```sh
-python -X utf8 verify.py table examples/table.json
+python loyatrace.py table examples/table.json
 ```
 
-Both rows of the [example table](examples/table.json) satisfy the known condition. They disagree on column `乙` and both give 1 for column `丙`. The report separates ambiguity from uniqueness. If a proposed answer has a counterexample in the table, exit code 2 here means that the reason for rejection was verified. The claim checker assigns a different meaning to code 2.
+Both rows of the [example table](examples/table.json) satisfy the known condition. They disagree on column `乙` and both give 1 for column `丙`. The report separates ambiguity from uniqueness. If a proposed answer has a counterexample in the table, the unified CLI returns 3. The legacy `verify.py table` command returns 2 for the same case.
 
 ## Connect your own PyTorch model
 
-Start with [adapter.py](pytorch_bridge/adapter.py). The bundled adapter implements an untrained model and reads JSON inputs. To use a different architecture, adapt the model interface as well as the weight loader.
+Use a configuration file to switch compatible weights. For other architectures, add a separate `pytorch_bridge/adapters/NAME.py` and select `--adapter NAME`. Keep existing adapters intact. See [demo](pytorch_bridge/adapter.py) and [llama](pytorch_bridge/adapters/llama.py). Each run fingerprints the chosen adapter, shared probe, inputs and question. Modifying an unrelated adapter leaves the run valid.
 
 | Adapter function | Responsibility |
 | --- | --- |
-| `sources(plan)` | List checkpoint, data, model code, vocabulary and any files that affect preprocessing. |
+| `sources(plan)` | List the checkpoint and data first, then vocabulary or other external assets. Adapter source is recorded automatically. |
 | `configure(plan)` | Record model metadata, ordered sample IDs, labels, scoring rule, gain, head count and submodule names. |
-| `prepared(plan, dtype)` | Return a model in `eval()` mode and batches of `(sample IDs, tuple of positional inputs, binary labels)`. |
+| `prepared(plan, dtype)` | Return a model in `eval()` mode and batches of `(sample IDs, tuple of positional inputs, integer class labels)`. |
 | `measure` and `expected_tensors` | Capture the actual run with the probe. Rebuild the expected tensor fingerprints independently from the input files. |
 
-The [probe](pytorch_bridge/probe.py) reads packed queries, keys and values, scores, attention weights, the residual input and the output projection. It checks that multiplying the weights by V reproduces the projection input. The default interface expects one binary classification score per sample, one call to the selected block and access to its scores and weights. Fused operators and other output formats may need additional work.
+The [probe](pytorch_bridge/probe.py) supports the packed binary example and Llama with separate Q/K/V projections, grouped-query attention, rotary position embeddings and a causal mask. The `extract` hook reconstructs scores from observed tensors. `logits` selects classification or next-token scores. The probe compares weights times V with the actual projection input using predeclared limits. The Llama adapter supports one device, one weight file, individual texts and eager attention with visible weights. Sharding, quantization, fused operators and other architectures require dedicated support and tests.
 
 The [intervention](pytorch_bridge/intervene.py) replaces the weighted value for one query in one head immediately before the output projection. Other keys retain their relative proportions. The baseline must reproduce exactly after removing the probe and each set of interventions. A forced replacement can exceed the natural scoring limit. Its effect is specific to this network and intervention.
 
@@ -178,14 +208,17 @@ lake exe cache get
 python -X utf8 torchlean_deps.py
 ```
 
+Keep the `.ir.sig` files when moving Lean dependencies. Missing files can trigger an `unknown declaration` error in the interpreter. Restore the complete math library cache from a trusted, pinned version. When upgrading from v0.01, rerun the build command above to include these files in the TorchLean inventory.
+
 The [build script](torchlean_deps.py) fetches pinned versions of TorchLean and FloatLib from the [lock file](torchlean.lock.json) and records the build artifacts required for eight approved modules. These cover attention, sum reduction, Softmax, causal masking, LayerNorm, transformer blocks, nearest rounding and mixed-precision error analysis. Approval permits imports. Each proposition still needs its own proof.
 
 ```sh
-python -X utf8 check_all.py --freeze
-python -X utf8 check_all.py --freeze --pytorch python
+python loyatrace.py check
+python loyatrace.py check --pytorch
+python loyatrace.py check --torchlean --experiment examples/llama.json
 ```
 
-Choose one command. The first runs registered studies, fingerprint checks and tests. The second adds a new PyTorch run and an audit of its archive. Replace the final `python` with the path to an interpreter containing PyTorch if necessary. `--freeze` makes new registrations wait. Editors can still modify files.
+The first checks registered studies and runs tests. When PyTorch and NumPy are installed, tests include synthetic model runs in isolated projects. The second also archives and strictly checks a new demo experiment. The third adds positive and negative TorchLean causal mask tests and the pretrained experiment. Prepare those dependencies and weights first. Registration waits during a full run and input fingerprints are compared before and after.
 
 See `最新复核.md` and `runs/full/<run-id>/summary.md`. **`全套复核通过` means that the checks listed in that invocation passed.** Submit the exact wording you wish to cite to the [claim checker](tools/claims.py) separately.
 
@@ -194,10 +227,10 @@ See `最新复核.md` and `runs/full/<run-id>/summary.md`. **`全套复核通过
 | Symptom or goal | Next step |
 | --- | --- |
 | Missing compiler or wrong version | Check `lean --version`, `lean-toolchain` and `RESEARCH_LEAN`. |
-| Pin mismatch or stale record | Identify the change by comparing the registered and current files. For a proof-only change, rerun `check`. |
+| Pin mismatch or stale record | Identify the change by comparing the registered and current files. For a proof-only change, rerun `prove`. |
 | Archive audit failed | Preserve the original directory. Inspect `failure.json`, `model.exit.json`, `model.log` or `check.log` before starting a new run. |
 | Only a summary or screenshot is available | Obtain the execution receipt and per-sample records. A summary alone cannot confirm successful execution. |
-| Extending a result to new data, training or GPU execution | Register a new plan and test the wider scope. The included CPU run covers none of those extensions. |
+| Extending a result to new data, training or GPU execution | Register a new plan and test the wider scope. A run only covers its observed inputs, devices and conditions. |
 
 - SHA-256 fingerprints detect differences from a known record. If one party can replace both files and fingerprints, the archive alone cannot authenticate the operator, the reviewer or the execution time.
 - Compiling Lean files and loading model adapters can execute code. Isolate untrusted inputs. The tool supplies no operating-system sandbox.

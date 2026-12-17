@@ -25,12 +25,13 @@ def formal(name, binding, ref):
     require(receipt == ref["receipt_sha256"], f"{name} 证明轮次或收据不一致")
     upstream = {}
     if "torchlean.lock.json" in record["sha256"]:
-        from torchlean_deps import WORK, checked_library
-        checked_library(snapshot(name))
+        from torchlean_deps import workspace, checked_library
+        files = snapshot(name)
+        checked_library(files)
         # 只做源码导航，名称命中不算语义证明。真正引用的模块仍由内核检查。
         words = set(re.findall(r"\w+", (folder / "Spec.lean").read_text(encoding="utf-8")))
         for module in load(folder / "torchlean.lock.json")["modules"]:
-            path = WORK / "TorchLean" / (module.replace(".", "/") + ".lean")
+            path = workspace(files) / "TorchLean" / (module.replace(".", "/") + ".lean")
             hits = {}
             for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 m = re.match(r"^(?:noncomputable )?(?:def|abbrev|structure) ([\w.]+)", line)

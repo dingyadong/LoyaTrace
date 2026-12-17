@@ -37,3 +37,7 @@ __pycache__/
 .vscode/
 .idea/
 .pytest_cache/
+
+/environments/
+/experiment.yaml
+/experiment.json
