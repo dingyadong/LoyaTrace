@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.02.1 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
+**v0.02.2 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
 
 LoyaTrace is a local command-line tool for checking mathematical proofs and reviewing machine learning experiments. Researchers can use it to check their own work or review a collaborator’s results.
 
@@ -56,7 +56,9 @@ Use `--quote` on its own or together with `--before` and `--after`. Here the sub
 python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0 --quote "Correct answers changed from 2 to 2."
 ```
 
-The report distinguishes numbers in the sentence, submitted values and recomputed readings. The parser recognizes a limited set of Chinese and English expressions. Wording it misses, quantifiers and inferences still need review. For several answers or a claim that also cites Lean, see [the joint example](docs/claims.en.md#review-several-claims-together).
+The report lists the sentence, submitted numbers and recomputed measurements separately. In “After intervention, 0 of 2 questions were correct”, it checks both the sample size and the number correct. “GPU was not tested” applies to this run alone. A contradiction returns 1. If the checker cannot connect a number to a measurement, it highlights that passage and returns 4. Even a favorable review cannot clear that gap.
+
+See [how to check an experimental statement](docs/claims.en.md#how-to-check-an-experimental-statement) or [the joint example](docs/claims.en.md#review-several-claims-together) for claims that also cite Lean.
 
 ```sh
 python loyatrace.py hash "opinion.json"

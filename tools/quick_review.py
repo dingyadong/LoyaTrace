@@ -163,6 +163,11 @@ def submit(spec, submission, opinion=None, trusted=None, *, receipt=None, templa
                 before = metrics["baseline.correct"]["recomputed"]
                 after = metrics["promote.correct"]["recomputed"]
                 print(f"{dtype} 复算答对数 {before} → {after}")
+        if row.get("text_checks"):
+            print("原句核对", row["text_status"])
+            for item in row["text_checks"]:
+                if item.get("manual"):
+                    print("待独立审查", item["reported"])
         print(row["id"], row["verdict"], "可引用" if row["citable"] else "未获准引用",
               *(x["reason"] for x in row["issues"]))
     return code

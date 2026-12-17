@@ -179,9 +179,23 @@ def judge(c, answers, lines, records, errors, execution, result, common, model_i
             if result and isinstance(row["quote"], str):
                 values = {dtype: observations(g) for dtype, g in result["groups"].items()}
                 checks, conflicts = inspect_quote(row["quote"], values, execution["conditions"])
+                # 自动填入的结构化答案不能代替原句。只识别出设备等条件时仍缺实测结论。
+                measured = {item["metric"] for item in checks if "metric" in item}
+                relevant = set(c["metrics"])
+                for arm in ("baseline", "promote", "erase"):
+                    pair = {arm + ".correct", arm + ".accuracy"}
+                    if pair & relevant:
+                        relevant.update(pair)
+                        if arm != "erase":
+                            relevant.add("direction")
+                if not measured & relevant:
+                    reason = "没有识别出实验读数或变化方向，请写明组别和指标"
+                    checks.append(dict(field="尚未核对", reported=row["quote"], expected=reason, match=None))
+                    conflicts.append(issue(reason, 2))
                 row["text_checks"] = checks
-                row["text_scope"] = ("只核对表中识别出的内容，其余推论须独立审查。" if checks else
-                                     "没有识别出可直接核对的读数，原句含义须独立审查。")
+                row["text_status"] = ("与证据冲突" if any(x["code"] == 1 for x in conflicts) else
+                                      "尚未核对完整" if any(x["match"] is None for x in checks) else "已识别项一致")
+                row["text_scope"] = "只核对本轮记录。未识别读数需澄清，文字推论和题意仍须独立审查。"
                 issues.extend(conflicts)
     elif "values" in a or "prediction" in a:
         issues.append(issue("纯数学项混入未登记的实验陈述"))

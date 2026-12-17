@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from test_v002 import BASE, ROOT, command, project
+from tests.test_v002 import BASE, ROOT, command, project
 from pytorch_bridge.evidence import manifest_bytes, seal, sums
 from tools.claim_evidence import replay
 from verify import Rejected, load, sha, write_json
@@ -152,7 +152,7 @@ if find_spec("torch") and find_spec("numpy"):
             self.assertIn("源码副本", isolated(self.dest, "review", "--from-run", self.run_dir, expected=1))
 
         def test_opinion_transfers_but_receipt_is_independent(self):
-            from test_claims import opinion_fixture
+            from tests.test_claims import opinion_fixture
             command(self.producer, "review", "--from-run", self.source, code=4)
             original = sorted((self.producer / "runs/claims").glob("*/submission.json"))[-1]
             shutil.copyfile(original.with_name("spec.json"), self.producer / "spec.json")

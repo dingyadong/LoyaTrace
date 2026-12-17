@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.02.1 · 正在测试**　|　简体中文 · [English](README.en.md)　|　[快速上手](#快速上手) · [逐条核验指南](docs/claims.zh-CN.md)
+**v0.02.2 · 正在测试**　|　简体中文 · [English](README.en.md)　|　[快速上手](#快速上手) · [逐条核验指南](docs/claims.zh-CN.md)
 
 LoyaTrace 是一款用于检查数学证明和复核机器学习实验的本地命令行工具。研究者可以用它检查自己的工作，也可以复核合作者的结果。
 
@@ -54,7 +54,9 @@ python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0
 python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0 --quote "本次 2 道题中，答对数从 2 变为 2。"
 ```
 
-报告会区分原句中的读数、提交的数字和程序复算值。程序只能识别部分中英文表达。未识别的说法、量词和推论仍须逐句核对。多条回答或需要同时引用 Lean 证明时，见[联合核验示例](docs/claims.zh-CN.md#一次核验多条结论)。
+报告把原句、提交的数字和逐题复算值分开列出。例如“干预后 2 道题中答对 0 道”会分别核对总题数和答对数。“未测试 GPU”只描述这一次运行。说法与记录矛盾时返回 1。读数含义不明确时返回 4，报告会指出需要澄清的片段。即使审查者勾选了“一致”，这些读数仍不能引用。
+
+详见[怎样核对一句实验结论](docs/claims.zh-CN.md#怎样核对一句实验结论)。多条回答或需要同时引用 Lean 证明时，见[联合核验示例](docs/claims.zh-CN.md#一次核验多条结论)。
 
 ```sh
 python loyatrace.py hash "opinion.json"

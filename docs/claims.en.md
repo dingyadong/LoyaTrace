@@ -1,6 +1,6 @@
 # Trace a sentence back to its evidence
 
-**LoyaTrace v0.02.1 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
+**LoyaTrace v0.02.2 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
 
 Use the [unified CLI](../README.en.md#check-a-measurement) for automatic preparation of counts, evidence and joint claims. The guide also shows how to use the underlying scripts. Pending review returns 4 through the CLI and 2 in `tools/claims.py`.
 
@@ -98,6 +98,27 @@ Run `python -X utf8 examples/claims_demo.py` with PyTorch and NumPy. The [exampl
 3. Open `raw-fp64.json`. For each entry in `rows`, inspect `label`, `logit`, `promote.logit` and `erase.logit`. The score must be strictly positive for label 1 and strictly negative for label 0. Zero scores earn no credit.
 4. Compare your count with `groups.fp64.outcomes.promote.correct` in `result.json`. Both predictions under this intervention are wrong, so the count is 0. The claim report identifies the sentence that reported 2.
 5. Use `python loyatrace.py audit "RUN_DIR"` to recompute the archived results. Add `--current` to check local weights, input tensors and environment. Only a new run produces fresh measurements.
+
+## How to check an experimental statement
+
+Replace `RUN_DIR` with the CPU run from the example above. This reads the archive without running the model again.
+
+```sh
+python loyatrace.py review --from-run "RUN_DIR" --quote "After intervention, 0 of 2 questions were correct, GPU was not tested."
+```
+
+Open the printed `报告.md` for a side-by-side check of the sentence and the measurements. These examples use the same archived run.
+
+| Sentence | Result | What to check |
+| --- | --- | --- |
+| After intervention, 0 of 2 questions were correct, GPU was not tested. | Recognized facts agree, exit 4 | Independent review is still required for citation |
+| 2 correct before and 1 correct after. | Conflict, exit 1 | The intervention group actually had 0 correct |
+| Correct answers went from 2 to 0, another metric was 42. | Incomplete, exit 4 | Identify the metric, group and unit, and supply the evidence |
+
+- A fraction such as “after 0/2” also checks the denominator. Percentages are compared with accuracy. For multiple precisions use “fp32 2 → 0, fp16 2 → 0”. An unqualified measurement must agree with all relevant groups.
+- Layer and head indices start at zero. “Layer 15” uses the final index of the recorded module path. One intervention site cannot establish a result across several layers. The assigned attention share is distinct from the original share. When original shares vary by sample, a number inside the observed range cannot establish a common value.
+- “GPU was not tested” describes only the conditions of this run. Claims about performance on a different device need their own evidence.
+- In `result.json`, each item in `claims[].text_checks` has `reported`, `expected` and `match`. A null match marks something the checker could not establish. Clarify unidentified readings and missing measurements before resubmitting. The tool adds separate entries to `blank.json` for remaining interpretations. Reviewers still need to read the question, quantifiers and causal arguments. Revised sentences need a new review.
 
 ## Review several claims together
 

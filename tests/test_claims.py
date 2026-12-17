@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from test_v002 import command, project
+from tests.test_v002 import command, project
 from pytorch_bridge.evidence import digest, seal
 from verify import load, sha, write_json
 

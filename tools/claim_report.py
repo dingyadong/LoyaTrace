@@ -68,9 +68,11 @@ def markdown(result, dest):
             fields = {"values": "结构化读数", "prediction": "预测是否获支持"}
             out += ["按记录自动填写了" + "、".join(fields[k] for k in r["autofill"]) + "。请另行核对原句。", ""]
         if r.get("text_checks"):
-            out += ["| 原句中的读数或表述 | 对应项 | 依据 | 判定 |", "|---|---|---|---|"]
+            out += [f"原句核对　**{r['text_status']}**", "",
+                    "| 原句中的读数或表述 | 对应项 | 本轮依据或待核对原因 | 判定 |", "|---|---|---|---|"]
             for item in r["text_checks"]:
-                fields = (item["reported"], item["field"], item["expected"], "一致" if item["match"] else "不符")
+                outcome = {True: "一致", False: "与证据冲突", None: "尚未核对"}[item["match"]]
+                fields = (item["reported"], item["field"], item["expected"], outcome)
                 out.append("| " + " | ".join(literal(str(v)).replace("|", "&#124;") for v in fields) + " |")
             out.append("")
         if r.get("text_scope"):

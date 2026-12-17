@@ -150,6 +150,8 @@ def evaluate(spec, sub, blob=None, trusted=None, *, receipt_sha256=None):
         packet["claims"][key] = checked
         material = dict(context=context, claim=checked)
         fields = review_fields(c)
+        fields.extend(f"原句第{i}项文字推论" for i, item in enumerate(row.get("text_checks", []), 1)
+                      if item.get("manual"))
         blank["claims"][key] = dict(packet_sha256=review.identity(material), reviewer="",
                                      decisions={k: dict(decision="", reason="") for k in fields})
         note = notes.get(key)
