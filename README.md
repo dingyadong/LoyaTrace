@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.02 · 正在测试**　|　简体中文 · [English](README.en.md)　|　[快速上手](#快速上手) · [逐条核验指南](docs/claims.zh-CN.md)
+**v0.02.1 · 正在测试**　|　简体中文 · [English](README.en.md)　|　[快速上手](#快速上手) · [逐条核验指南](docs/claims.zh-CN.md)
 
 LoyaTrace 是一款用于检查数学证明和复核机器学习实验的本地命令行工具。研究者可以用它检查自己的工作，也可以复核合作者的结果。
 
@@ -46,7 +46,15 @@ python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0
 
 把 `RUN_DIR` 换成第一条命令打印的本轮目录。`run` 事先固定“答对数减少”这个判据，执行原始、指定份额和清零三组测量。两条合成输入在未训练模型上分别得到 2、0、2 道正确。`review` 会自动整理清单、原句、读数和收据。省略两个数字可以生成实测摘要。填 `--after 2` 可以观察程序怎样拒绝错误读数。
 
-读数一致时，命令返回 **4，待独立复核**。这时已经可以查阅测量报告。只有准备引用具体表述时才需要审查者核对原题、量词、推导及范围。审查者另存 `blank.json`，逐项写明理由，并独立传递意见文件指纹。用 `--quote` 提供原句时，同时填写该句声称的两个数。程序不会替审查者判断文字的含义。
+读数一致时，命令返回 **4，待独立复核**。这时已经可以查阅测量报告。只有准备引用具体表述时才需要审查者核对原题、量词、推导及范围。审查者另存 `blank.json`，逐项写明理由，并独立传递意见文件指纹。
+
+可以只用 `--quote` 交原句，也可以同时给出 `--before` 和 `--after`。比如下面这句把干预后的 0 道写成了 2 道。即使表格里的数字正确，复核仍会拒绝这句话，返回 1。
+
+```sh
+python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0 --quote "本次 2 道题中，答对数从 2 变为 2。"
+```
+
+报告会区分原句中的读数、提交的数字和程序复算值。程序只能识别部分中英文表达。未识别的说法、量词和推论仍须逐句核对。多条回答或需要同时引用 Lean 证明时，见[联合核验示例](docs/claims.zh-CN.md#一次核验多条结论)。
 
 ```sh
 python loyatrace.py hash "opinion.json"
@@ -59,8 +67,11 @@ python loyatrace.py review --packet "REVIEW_DIR" --opinion "opinion.json" --trus
 
 [示例配置](examples/llama.json)选用 SmolLM2-135M。下载脚本只取固定版本的配置、分词器和单个权重文件，核对三个 SHA256。文件留在本地 `work/SmolLM2-135M/`。有同样文件时直接核对。推理阶段只加载本地文件。
 
+请先在独立的 Python 环境里装好适合自己设备的 PyTorch。`deps` 只检查[Llama 示例用的版本](requirements-llama.txt)。如提示缺失或版本不同，再执行 `deps --install`，它会在当前解释器中安装所列版本，可能调整已有依赖。Llama 探针按 `transformers==4.57.3` 的内部接口编写，其他版本需要先做数值对照。历史复算无需安装这些依赖。
+
 ```sh
-python -m pip install transformers==4.57.3 tokenizers==0.22.2 safetensors==0.8.0
+python loyatrace.py deps
+python loyatrace.py deps --install
 python examples/fetch_model.py
 python loyatrace.py run examples/llama.json
 python loyatrace.py reproduce "RUN_DIR" examples/llama.json --device cpu
@@ -71,6 +82,17 @@ python loyatrace.py reproduce "RUN_DIR" examples/llama.json --device cpu
 需要核对答对数时，可以在运行前加 `--predict same`（预测不变）、`increase`（增加）或 `decrease`（减少）。用这轮新目录运行 `review --from-run "RUN_DIR"`，即可生成逐项材料。预测是否得到支持和读数有没有报错会分别列出。事后选择的判据不能补写成预先预测。
 
 ## 换机器与复现
+
+把完整的实验目录 `RUN_DIR` 交给合作者，另通过可信渠道发送实验结束时保存的 `runs/receipts/<编号>.sha256` 中的 64 位指纹。它对应实验目录内 `SHA256SUMS` 的文件内容。请先检查目录是否含敏感输入、源码或本机路径。接收方在自己的 LoyaTrace 中运行以下命令，把 `RECEIPT` 换成这串指纹。
+
+```sh
+python loyatrace.py audit "RUN_DIR" --trusted-sha256 "RECEIPT"
+python loyatrace.py review --from-run "RUN_DIR" --receipt-sha256 "RECEIPT"
+```
+
+`audit` 只读。`review` 会先复算，再将外部记录复制到本机 `runs/bridge/`，遇到同名但内容不同的记录会停止。已预登记判据的新版实验带有原题，联合课题还带有同轮证明材料。接收方只需 Python 标准库，无需原 GPU、权重、登记目录或 Lean。程序核对存档，不运行其中的源码，也没有重新证明或推理。旧版记录须有预登记判据，缺少证明副本时仍需相符的原证明记录。
+
+只收到目录时也可以复算。但没有本机执行时另存的收据或独立取得的指纹，结论不能获准引用。指纹不符会被拒绝。独立复核意见和压缩包各有自己的指纹，不能和实验收据混用。用 `review --packet` 提交外部记录的审查意见时也要加 `--receipt-sha256 "RECEIPT"`。
 
 | 目的 | 运行 `python loyatrace.py` 后接 | 实际检查 |
 | --- | --- | --- |
@@ -213,10 +235,10 @@ python -X utf8 torchlean_deps.py
 ```sh
 python loyatrace.py check
 python loyatrace.py check --pytorch
-python loyatrace.py check --torchlean --experiment examples/llama.json
+python loyatrace.py check --workers 2 --torchlean --experiment examples/llama.json
 ```
 
-首条复核登记课题并运行测试。安装了 PyTorch 与 NumPy 时，测试还会在独立临时项目中运行合成模型。第二条另存一轮合成模型实验并严格复核。第三条另验 TorchLean 因果掩码正反例和预训练模型，需要先准备相应依赖和权重。全套检查期间暂停登记写入，开始和结束时核对输入指纹。
+首条复核登记课题并运行测试。安装了 PyTorch 与 NumPy 时，测试还会在独立临时项目中运行合成模型。第二条另存一轮合成模型实验并严格复核。第三条另验 TorchLean 因果掩码正反例和预训练模型，需要先准备相应依赖和权重。全套检查期间暂停登记写入，开始和结束时核对输入指纹。`check` 和 `check_all.py` 都可用 `--workers` 设置并发任务数，默认 4，最小 1。标准输出和诊断信息分别写入 `.log` 和 `.stderr`。
 
 结果见 `最新复核.md` 和 `runs/full/<本轮目录>/summary.md`。**“全套复核通过”只覆盖该轮列出的检查。** 拟引用的文字还需要单独提交给 [逐条核验程序](tools/claims.py)。
 

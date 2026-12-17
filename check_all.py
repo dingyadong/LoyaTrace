@@ -12,22 +12,32 @@ from verify import (ROOT, RUNS, Rejected, decode, fingerprint, hashes, load, man
                     registry, registration_lock, require, sha, snapshot, write_json)
 
 
-def run(args, log=subprocess.PIPE):
-    return subprocess.run([sys.executable, "-X", "utf8", *args], cwd=ROOT,
-                          stdout=log, stderr=subprocess.STDOUT)
+def worker_count(value):
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("并发数须为正整数")
+    return count
+
+
+def run(args, log=subprocess.PIPE, errors=subprocess.PIPE):
+    return subprocess.run([sys.executable, "-X", "utf8", *args], cwd=ROOT, stdout=log, stderr=errors)
 
 
 def run_step(path, args):
     print(f"正在复核　{path.relative_to(ROOT)}", flush=True)
-    with path.open("wb") as log:
-        return run(args, log).returncode
+    with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as err:
+        return run(args, log, err).returncode
 
 
 def formal_record(folder, name, pin):
     """只读指定的 check 存档。复用相同的内核输出、源码和清单核对。"""
     require(folder.parent == RUNS / "check" / name and
             re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9]{6}", folder.name), "必须引用指定课题的正式 check 存档")
-    files = snapshot(name)
+    return verified_proof(folder, name, pin, snapshot(name))
+
+
+def verified_proof(folder, name, pin, files):
+    """比对给定的源码、登记指纹、内核输出与收据，不运行存档中的程序。"""
     saved = hashes({f: (folder / f).read_bytes() for f in files})
     require(manifest(folder, saved) == (folder / "SHA256SUMS").read_bytes(), "存档不一致")
     record = load(folder / "result.json")
@@ -65,7 +75,7 @@ def evidence(name, pin, proc):
 def inputs(pins):
     files = {p for pattern in ("*.py", "*.lean", "*.json", "lean-toolchain", "tests/*.py",
                                "tools/*.py", "pytorch_bridge/*.py", "pytorch_bridge/*.json",
-                               "examples/*.py", "examples/*.json", "lakefile.toml", "studies/*/题意.json",
+                               "examples/*.py", "examples/*.json", "requirements*.txt", "lakefile.toml", "studies/*/题意.json",
                                "studies/*/environment.lock.json", "pytorch_bridge/adapters/*.py",
                                "pytorch_bridge/adapters/*.json", "VERSION", "examples/*.yaml",
                                "loyatrace", "loyatrace.cmd")
@@ -86,17 +96,18 @@ def bridge(python, folder, claims_spec=None, config=None):
     path = folder / "bridge.log"
     print(f"正在复核　{path.relative_to(ROOT)}", flush=True)
     try:
-        with path.open("wb") as log:
+        with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as err:
             started = set((RUNS / "bridge").glob("*"))
-            proc = subprocess.run(experiment, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            proc = subprocess.run(experiment, cwd=ROOT, stdout=log, stderr=err)
         require(proc.returncode == 0, f"对接进程退出码 {proc.returncode}")
-        first = path.read_text(encoding="utf-8").splitlines()[0]
+        with path.open(encoding="utf-8") as log:
+            first = log.readline().rstrip("\r\n")
         label, _, dest = first.partition(" ")
         target = Path(dest)
         require(label == "本轮目录" and target.parent == RUNS / "bridge" and target not in started
                 and re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9]{6}", target.name), "未取得新存档")
-        with path.open("ab") as log:
-            replay = subprocess.run([*cmd, "--audit", dest], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        with path.open("ab") as log, path.with_suffix(".stderr").open("ab") as err:
+            replay = subprocess.run([*cmd, "--audit", dest], cwd=ROOT, stdout=log, stderr=err)
         require(replay.returncode == 0, f"对接存档复算退出码 {replay.returncode}")
         return True, f"[通过]({target.relative_to(ROOT).as_posix()}/报告.md)"
     except (OSError, Rejected, IndexError, ValueError) as err:
@@ -105,7 +116,7 @@ def bridge(python, folder, claims_spec=None, config=None):
         return False, "未通过"
 
 
-def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlean=False):
+def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlean=False, workers=4):
     start = datetime.datetime.now().astimezone()
     folder = RUNS / "full" / start.strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True)
@@ -120,7 +131,7 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
     write_json(folder / "inputs.json", initial)
     proof = folder / "proof.log"
     print(f"正在复核　{len(pins)} 个登记课题　{proof.relative_to(ROOT)}", flush=True)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         source = pool.submit(run_step, folder / "source.log", ["tools/check_registry.py"])
         tests = pool.submit(run_step, folder / "tests.log", ["-m", "unittest", "discover", "-s", "tests", "-v"])
         if torchlean:
@@ -128,10 +139,11 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
         if pytorch:
             model = pool.submit(bridge, pytorch, folder, claims_spec, experiment)
         jobs = {name: pool.submit(run, ["verify.py", "check", name]) for name in pins}
-        with proof.open("wb") as log:
+        with proof.open("wb") as log, proof.with_suffix(".stderr").open("wb") as err:
             for name, job in jobs.items():
                 proc = job.result()
                 log.write(proc.stdout)
+                err.write(proc.stderr)
                 log.flush()
                 print(f"{name}　退出码 {proc.returncode}", flush=True)
 
@@ -150,6 +162,9 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
         output = path.read_text(encoding="utf-8", errors="replace")
         ok = code == 0
         if tag == "tests":
+            # unittest 将用例与汇总写到标准错误。保留独立的程序输出。
+            path = path.with_suffix(".stderr")
+            output = path.read_text(encoding="utf-8", errors="replace")
             found = re.search(r"^Ran ([1-9][0-9]*) tests? in ", output, re.M)
             ok = ok and found is not None and output.rstrip().endswith("OK")
             if found:
@@ -168,6 +183,9 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
         ok, result = model.result()
         passed = passed and ok
         lines.append(f"| PyTorch 探针与干预、存档复算 | {result} | [bridge.log]({base}/bridge.log) |")
+    lines += ["", f"最多并发 {workers} 个检查任务。标准错误单独保存。", "",
+              " · ".join(f"[{p.name}]({base}/{p.name})" for p in sorted(folder.glob("*.stderr"))
+                         if p.stat().st_size) + f" · [测试标准输出]({base}/tests.log)", ""]
     lines += ["", f"[开始时的登记表]({base}/registry.json) · [本次存档]({base}/summary.md)", ""]
     if not torchlean:
         lines += ["本轮未指定 --torchlean，没有额外运行因果掩码正反例。", ""]
@@ -206,6 +224,7 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=worker_count, default=4, help="最大并发任务数，默认 4")
     parser.add_argument("--freeze", action="store_true", help="复核期间让新的 pin 等待，退出时自动释放")
     parser.add_argument("--pytorch", metavar="PYTHON", help="额外用此解释器重跑模型对接并复算存档")
     parser.add_argument("--claims-spec", type=Path, help="把已固定的主张和判据纳入本轮实验计划")
@@ -217,4 +236,4 @@ if __name__ == "__main__":
     if args.claims_spec and not args.pytorch:
         parser.error("--claims-spec 需要 --pytorch")
     with registration_lock() if args.freeze else nullcontext():
-        sys.exit(main(args.freeze, args.pytorch, args.claims_spec, args.experiment, args.torchlean))
+        sys.exit(main(args.freeze, args.pytorch, args.claims_spec, args.experiment, args.torchlean, args.workers))

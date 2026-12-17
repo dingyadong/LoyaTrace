@@ -33,11 +33,14 @@ def validate(spec):
     require(source.is_relative_to(ROOT), "题意文件须位于项目目录内")
     blob = source.read_bytes()
     require(sha(blob) == spec["source_sha256"], "原始题意文件已换版，请重新核对")
-    q = decode(blob)
+    return validate_question(spec, decode(blob), registry())
+
+
+def validate_question(spec, q, pins):
     require(all(q[k] for k in FIELDS) and isinstance(q["premises"], list), "原问题字段不全")
-    pins = registry()
     goals = set()
     for name, b in q["bindings"].items():
+        identifier(name)
         require(pins.get(name) == b["pin"], f"{name} 登记指纹不符")
         goals.update(f"{name}.Goal.{g}" for g in b["goals"])
     ids = [identifier(c["id"]) for c in spec["claims"]]
@@ -70,6 +73,26 @@ def validate(spec):
     if any(c["kind"] != "math" for c in spec["claims"]):
         e = spec["experiment"]
         require(e["dtypes"] and e["ids"] and e["arms"] == list(ARMS), "未固定精度、题表或对照组")
+    return q
+
+
+def archived_question(folder, plan):
+    """按实验源码副本查题意，绝不自动登记收到的清单。"""
+    spec = plan["claims_spec"]
+    require(plan["claims_sha256"] == identity(spec), "原始清单指纹不符")
+    source = spec["source"]
+    base = folder / "source"
+    path = (base / source).resolve()
+    require(path.is_relative_to(base) and path.relative_to(base).as_posix() == source and
+            plan["inputs"]["files"].get(source) == spec["source_sha256"], "题意必须来自存档源码清单")
+    blob = path.read_bytes()
+    require(sha(blob) == spec["source_sha256"], "原始题意指纹不符")
+    q = decode(blob)
+    pins = {name: item["pin"] for name, item in plan["bindings"].items()}
+    require(identity(q) == identity(plan["question"]) and q["scoring"] == plan["site"]["scoring"],
+            "存档原题与计划不符")
+    require(identity(experiment(plan)) == identity(spec["experiment"]), "存档判据的适用条件不符")
+    validate_question(spec, q, pins)
     return q
 
 

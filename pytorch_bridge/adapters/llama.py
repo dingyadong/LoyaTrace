@@ -37,7 +37,7 @@ def samples(plan):
 
 def configure(plan):
     check(plan["environment"]["packages"]["transformers"] == "4.57.3",
-          "此适配器按 transformers 4.57.3 的 eager 注意力实现核对")
+          "此适配器按 transformers 4.57.3 的 eager 注意力实现核对，请用 deps --install 安装测试版本")
     config = load(sources(plan)[2])
     check(config["model_type"] == "llama" and not config.get("rope_interleaved"),
           "仅支持 Llama 的非交错旋转位置编码")

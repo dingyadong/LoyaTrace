@@ -42,6 +42,11 @@ def markdown(result, dest):
     execution = result.get("execution")
     if execution:
         out += ["## 模型证据", "", execution["status"] + "。仅在指定输入和干预范围内解释。", ""]
+        if execution.get("recomputed"):
+            out += [f"已从逐题输出复算。{execution['receipt_trust']}。当前环境未检查。"
+                    "未重新加载权重或执行模型。快捷入口可按记录补全结构化字段，原句另行核对。", "", f"收据 SHA256　`{execution['receipt_sha256']}`", ""]
+        else:
+            out += ["**尚未完成逐题复算。** 不能据退出码推断读数正确。", ""]
         if "conditions" in execution:
             e = execution["conditions"]
             site = e["site"]
@@ -50,12 +55,26 @@ def markdown(result, dest):
                     f"指定份额 {site['required']}。样本及输入指纹见计划。", ""]
         out += [" · ".join(f"[{key}]({root}/{path})" for key, path in execution["paths"].items()), ""]
         for name, rec in execution.get("proofs", {}).items():
-            out += [f"- [{name} 实验实际引用]({root}/{rec['report']})　`{rec['receipt_sha256']}`"]
+            target = rec["report"]
+            if execution.get("proof_copies"):
+                target = execution["source"]["directory"] + f"/proofs/{name}/报告.md"
+            out += [f"- [{name} 实验实际引用]({root}/{target})　`{rec['receipt_sha256']}`"]
     for r in rows:
         out += ["", f"## {literal(r['id'])}　{literal(r['question'])}", "",
-                f"{r['proof']}。实验为{r['execution']}。{r['review']}。", "", literal(r["scope"]), ""]
+                f"**{r['verdict']}**　{r['proof']}。实验为{r['execution']}。{r['review']}。", "", literal(r["scope"]), ""]
         if isinstance(r["quote"], str):
             out += [f"提交第 {r['line']} 行　{literal(r['quote'])}", ""]
+        if r.get("autofill"):
+            fields = {"values": "结构化读数", "prediction": "预测是否获支持"}
+            out += ["按记录自动填写了" + "、".join(fields[k] for k in r["autofill"]) + "。请另行核对原句。", ""]
+        if r.get("text_checks"):
+            out += ["| 原句中的读数或表述 | 对应项 | 依据 | 判定 |", "|---|---|---|---|"]
+            for item in r["text_checks"]:
+                fields = (item["reported"], item["field"], item["expected"], "一致" if item["match"] else "不符")
+                out.append("| " + " | ".join(literal(str(v)).replace("|", "&#124;") for v in fields) + " |")
+            out.append("")
+        if r.get("text_scope"):
+            out += [r["text_scope"], ""]
         for ref, proof in r["formulas"].items():
             out += [f"- [{ref}]({root}/{proof['report']})　" +
                     " · ".join(f"[{p.split('/')[-1]}]({root}/{p})" for p in proof["definitions"]),

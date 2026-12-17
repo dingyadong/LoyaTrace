@@ -1,7 +1,7 @@
 """绑定研究问题、正式存档和实际执行记录。只用标准库，便于独立检查与负例测试。"""
 import json
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import subprocess
 
 from verify import ROOT, load, sha, write_json
@@ -106,18 +106,27 @@ def check_groups(folder, plan, expected=None):
 
 def sums(folder):
     return {p.relative_to(folder).as_posix(): sha(p.read_bytes())
-            for p in sorted(folder.rglob("*")) if p.is_file() and p != folder / "SHA256SUMS"}
+            for p in folder.rglob("*") if p.is_file() and p != folder / "SHA256SUMS"}
+
+
+def manifest_bytes(files, order=PurePosixPath):
+    return "".join(f"{files[f]}  {f}\n" for f in sorted(files, key=order)).encode()
 
 
 def seal(folder):
-    return "".join(f"{h}  {f}\n" for f, h in sums(folder).items()).encode()
+    return manifest_bytes(sums(folder))
 
 
 def checked_archive(folder):
     check(not (folder / "failure.json").exists(), "运行已失败")
+    folder = folder.resolve()
+    for path in folder.rglob("*"):
+        check(not path.is_symlink() and path.resolve() == path, "存档中含链接或路径重定向")
     receipt = (folder / "SHA256SUMS").read_bytes()
-    actual = seal(folder)
-    if receipt != actual:
+    files = sums(folder)
+    actual = manifest_bytes(files)
+    # 旧版按宿主系统排序。只接受两种逐字节一致的清单，外部指纹始终按原件核对。
+    if receipt != actual and receipt != manifest_bytes(files, PureWindowsPath):
         changed = set(receipt.decode().splitlines()) ^ set(actual.decode().splitlines())
         names = sorted({s.partition("  ")[2] for s in changed})
         raise ValueError(f"存档被修改或文件缺失 {names}")

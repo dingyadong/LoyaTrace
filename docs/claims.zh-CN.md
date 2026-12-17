@@ -1,8 +1,8 @@
 # 从一句回答查到原始证据
 
-**LoyaTrace v0.02 · 正在测试**　|　[返回首页](../README.md) · [English](claims.en.md)
+**LoyaTrace v0.02.1 · 正在测试**　|　[返回首页](../README.md) · [English](claims.en.md)
 
-这里直接调用底层脚本。只核对一组读数时，可用[统一入口](../README.md#核对一条实验读数)自动生成材料。统一入口以退出码 4 表示待独立复核。
+用[统一入口](../README.md#核对一条实验读数)可自动整理实验记录、答对数和联合结论。下文也保留了直接调用底层脚本的例子。统一入口用退出码 4 表示待独立复核，底层 `tools/claims.py` 用 2。
 
 这份指南用两个例子解释怎样核验一句话。第一个例子把一条自然数恒等式绑定到一次具体的 Lean 检查。第二个例子追查一次 PyTorch 干预的答对数。两者只在证据确实相关时才应合并成联合结论。
 
@@ -91,17 +91,35 @@ python -X utf8 tools/claims.py --spec work/math/spec.json --submission work/math
 
 ## 例二　复查模型实测
 
-在装有 PyTorch 的环境执行 `python -X utf8 examples/claims_demo.py`。这个[可运行示例](../examples/claims_demo.py)先登记 `promote.correct > baseline.correct`，再调用实验进程。初始预测可以失败，实验记录仍然可以完整有效。
+在装有 PyTorch 和 NumPy 的环境执行 `python -X utf8 examples/claims_demo.py`。[示例](../examples/claims_demo.py)用 `examples/demo.json` 预先登记答对数减少。两次提交都填 2 → 0，第一次原句也写 2 → 0，第二次原句写 2 → 2。两次复核应分别返回 4 和 1。脚本只有在两种判定都符合预期时才返回 0。
 
-1. 打开 `runs/examples/<本轮目录>/wrong/submission.json`。从 `experiment.directory` 取得它确切引用的实验目录。
+1. 打开终端打印的第二份 `runs/claims/<编号>/报告.md`。从同目录 `submission.json` 的 `experiment.directory` 找到它引用的实验目录。
 2. 在该目录的 `plan.json` 中核对模型、样本 ID、标签、精度组、干预位置与判据清单。用 `model.exit.json` 和 `model.log` 对照子进程命令、时间、退出码和日志指纹。
 3. 打开 `raw-fp64.json`，在每个 `rows` 元素中核对 `label`、`logit`、`promote.logit` 和 `erase.logit`。标签为 1 时分数须严格大于 0，标签为 0 时须严格小于 0，零分不计正确。
 4. 对照 `result.json` 里的 `groups.fp64.outcomes.promote.correct` 与逐行计数。示例中两行都错，所以正确数是 0。回到逐条报告查看哪一句填了 2。
-5. 用同一解释器执行 `python -X utf8 pytorch_bridge/check.py --audit "RUN_DIR"`，将 `RUN_DIR` 换成实验目录。复算会重新构造模型状态和输入张量的指纹，并检查已存读数。需要新测量时，请重新启动实验。
+5. 用 `python loyatrace.py audit "RUN_DIR"` 复算记录。加 `--current` 另查本机的权重、输入张量及环境。只有重新运行模型才能得到新读数。
 
-### 如何接入自己的原题
+## 一次核验多条结论
 
-以示例产生的 `pending/spec.json` 和 `pending/submission.json` 为格式参考。在 `work/` 中另存自己的文件，保留证据目录不动。
+这组例子先问指定注意力份额后答对数是否减少，再问两次答题的正确数相加是否等于第一次的正确数。第二条同时需要存档中第二次答对 0 道的记录和 Lean 中的 `Demo.Goal.main`（任意自然数加零不变）。两次作答分开计数。这个等式没有证明干预对其他样本有效。
+
+先准备 Lean、PyTorch、NumPy。新仓库用 `python loyatrace.py init --demo` 登记 Demo，已登记者可直接运行以下命令。把 `RUN_DIR` 换成第一条命令打印的目录。
+
+```sh
+python loyatrace.py run --questions examples/joint-questions.json
+python loyatrace.py review --from-run "RUN_DIR"
+python loyatrace.py review --from-run "RUN_DIR" --answers examples/joint-answers.json
+```
+
+1. 在[问题文件](../examples/joint-questions.json)列出原题、每个子问题的编号、命题、推导步骤和判据。程序按 `goals` 查找登记版本，保存原题和同轮证明。`--questions`、`--predict`、`--claims-spec` 三选一。这里不要再带已配置 `predict` 的 `examples/demo.json`。
+2. 第二条命令生成 `answers.json` 空表，尚未回答的项会列为缺失。按编号填写 `quote` 原句和 `arguments` 中与各步一一对应的理由。每条只写一句，中英文分句都要分开。不要编辑原始存档。
+3. 第三条命令使用[示例答案](../examples/joint-answers.json)。换成自己的文件即可。可以另给按精度分组的 `values` 和 `prediction`。省略时，报告标明哪些字段由程序补入。自动填入的读数不能证明作者曾经报告过它。样例两条都应待独立复核，退出码 4。
+
+合作复查时，在 `review` 命令上加 `--receipt-sha256 "RECEIPT"`。收据的传递和复算范围见[换机器与复现](../README.md#换机器与复现)。审查原句时，请对照报告中的实测值和识别出的文字。即使未发现数字冲突，审查者仍要核对论证、文字含义、遗漏项和适用范围。
+
+### 使用完整清单
+
+以逐条报告旁的 `spec.json` 和 `submission.json` 为参考。在 `work/` 中另存自己的文件，保留证据目录不动。
 
 - **原题**包括 `question`、`domain`、`quantifiers`、非空 `premises` 列表、`conclusion` 和 `bindings`。与实验关联时另列 `scoring`，并与适配器一致。
 - **子问题**列出 `scope`、`goals`、`witness` 和 `steps`。步骤中的 `P1` 表示第一条前提，`S1` 表示前面的第一步。每步还须包含一个登记的命题或指标，附上 `target`。提交回答时补上 `argument` 写明文字推导。
@@ -117,7 +135,7 @@ python -X utf8 pytorch_bridge/check.py --claims-spec work/spec.json
 python -X utf8 tools/claims.py --spec work/spec.json --submission work/submission.json
 ```
 
-只在实验开始时提交 `--claims-spec`，才能把这版判据记作“预定判据”。事后引用不同清单只能算“事后观察”。逐条核验读取指定存档，因此实验来源 `execution` 填 `复算旧记录`，数学证明来源 `proof_origin` 填 `指定正式存档`。
+在实验开始前通过 `--claims-spec`、`--questions` 或 `--predict` 固定判据，才能把这版判据记作“预定判据”。事后引用不同清单只能算“事后观察”。逐条核验读取指定存档，因此实验来源 `execution` 填 `复算旧记录`，数学证明来源 `proof_origin` 填 `指定正式存档`。
 
 ## 独立审查与最终判定
 

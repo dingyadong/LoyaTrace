@@ -1,5 +1,5 @@
-"""只判断结构化陈述。文字如何解释、结论是否忠实仍须独立核对。"""
-import re
+"""比较登记字段和能定位的原句读数，推理和语义仍须独立核对。"""
+from tools.claim_text import inspect_quote, multiple_sentences
 from tools.claim_evidence import issue, proof_check
 from tools.claim_spec import number
 from tools.review import identity
@@ -137,14 +137,20 @@ def judge(c, answers, lines, records, errors, execution, result, common, model_i
         issues.append(issue(f"重复编号 {key}"))
     a = answers[0] if answers else {}
     if answers:
-        other = a.keys() - {"id", "line", "quote", "scope", "goals", "kind", "steps", "values", "prediction"}
+        other = a.keys() - {"id", "line", "quote", "scope", "goals", "kind", "steps", "values", "prediction", "autofill"}
         if other:
             issues.append(issue(f"本项含未登记的额外字段 {sorted(other)}"))
+        if "autofill" in a:
+            if c["kind"] == "math" or not isinstance(a["autofill"], list) or not all(
+                    k in ("values", "prediction") for k in a["autofill"]):
+                issues.append(issue("自动填写标记无效"))
+            else:
+                row["autofill"] = a["autofill"]
         line, quote = a.get("line"), a.get("quote")
         row.update(line=line, quote=quote, submitted_scope=a.get("scope"))
         if type(line) is not int or not 1 <= line <= len(lines) or not quote or quote != lines[line-1]:
             issues.append(issue(f"第 {line} 行原句和位置不符"))
-        elif re.search(r"[。！？；]\s*\S", quote):
+        elif multiple_sentences(quote):
             issues.append(issue(f"第 {line} 行含未拆分的额外推论，请逐句绑定"))
         for field, label in (("scope", "适用范围"), ("goals", "目标命题"), ("kind", "证据类型")):
             compare(issues, label, c[field], a.get(field))
@@ -155,6 +161,8 @@ def judge(c, answers, lines, records, errors, execution, result, common, model_i
         row["proof"] = ("目标公式已证（指定正式存档）" if len(formulas) == len(c["goals"])
                         else "正式证明待核实")
         issues.extend(proof_issues)
+    if c["kind"] == "math" and execution and execution.get("proof_copies"):
+        issues.extend(execution["issues"])
     if c["kind"] != "math":
         row.update(execution=execution["status"], criterion=c["prediction"], prediction="待核实", metrics={})
         issues.extend(model_issues + execution["issues"])
@@ -168,6 +176,13 @@ def judge(c, answers, lines, records, errors, execution, result, common, model_i
         if answers:
             vals, preds, text = numeric(c, a, execution, result, issues)
             row.update(metrics=vals, prediction=preds or "待核实", generated=text)
+            if result and isinstance(row["quote"], str):
+                values = {dtype: observations(g) for dtype, g in result["groups"].items()}
+                checks, conflicts = inspect_quote(row["quote"], values, execution["conditions"])
+                row["text_checks"] = checks
+                row["text_scope"] = ("只核对表中识别出的内容，其余推论须独立审查。" if checks else
+                                     "没有识别出可直接核对的读数，原句含义须独立审查。")
+                issues.extend(conflicts)
     elif "values" in a or "prediction" in a:
         issues.append(issue("纯数学项混入未登记的实验陈述"))
     return row

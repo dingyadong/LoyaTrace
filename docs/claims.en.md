@@ -1,8 +1,8 @@
 # Trace a sentence back to its evidence
 
-**LoyaTrace v0.02 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
+**LoyaTrace v0.02.1 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
 
-The examples here call the original scripts directly. For a single measured comparison, use [the unified CLI](../README.en.md#check-a-measurement). Pending review returns 4 through that entry point.
+Use the [unified CLI](../README.en.md#check-a-measurement) for automatic preparation of counts, evidence and joint claims. The guide also shows how to use the underlying scripts. Pending review returns 4 through the CLI and 2 in `tools/claims.py`.
 
 This guide follows two sentences. The first cites a Lean check of an identity on natural numbers. The second reports the number of correct predictions after a PyTorch intervention. A joint claim needs a reason to connect the particular theorem to the particular measurement.
 
@@ -91,17 +91,35 @@ Expect exit code **1** and `量词不符` (quantifier mismatch). This check comp
 
 ## Example 2. Recompute a model measurement
 
-Use an environment with PyTorch to run `python -X utf8 examples/claims_demo.py`. The [example](../examples/claims_demo.py) registers `promote.correct > baseline.correct` before launching the model process. A valid experiment can yield evidence against a prediction.
+Run `python -X utf8 examples/claims_demo.py` with PyTorch and NumPy. The [example](../examples/claims_demo.py) registers a decrease in correct answers via `examples/demo.json`. Both submissions give 2 → 0. The first sentence says 2 → 0, the second says 2 → 2. The reviews should return 4 and 1 respectively. The demo script exits with 0 only when both checks behave as expected.
 
-1. Open `runs/examples/<run-id>/wrong/submission.json`. Find the exact experiment directory in `experiment.directory`.
+1. Open the second `runs/claims/<id>/报告.md` printed by the example. Find the exact experiment it references in `experiment.directory` in the adjacent `submission.json`.
 2. Inspect `plan.json` in that directory. Check the model, sample IDs, labels, precisions, intervention site and registered criteria. Compare `model.exit.json` and `model.log` for the command, timing, exit code and log fingerprint.
 3. Open `raw-fp64.json`. For each entry in `rows`, inspect `label`, `logit`, `promote.logit` and `erase.logit`. The score must be strictly positive for label 1 and strictly negative for label 0. Zero scores earn no credit.
 4. Compare your count with `groups.fp64.outcomes.promote.correct` in `result.json`. Both predictions under this intervention are wrong, so the count is 0. The claim report identifies the sentence that reported 2.
-5. Run `python -X utf8 pytorch_bridge/check.py --audit "RUN_DIR"` with the same interpreter. Replace `RUN_DIR` with the experiment directory. The audit rebuilds model and input fingerprints and checks the saved observations. Start another experiment if you need fresh measurements.
+5. Use `python loyatrace.py audit "RUN_DIR"` to recompute the archived results. Add `--current` to check local weights, input tensors and environment. Only a new run produces fresh measurements.
 
-### Register your own question
+## Review several claims together
 
-Use the generated `pending/spec.json` and `pending/submission.json` as format examples. Write your own files under `work/` and keep the original evidence directory intact.
+The first question asks whether assigning an attention share reduces the number of correct answers. The second asks whether the total correct answers across both attempts equals the first count. It needs both the measured zero in the second attempt and `Demo.Goal.main`, which proves addition of zero for natural numbers. Attempts are counted separately. The identity gives no evidence about other inputs.
+
+Prepare Lean, PyTorch and NumPy. In a fresh checkout register Demo with `python loyatrace.py init --demo`. Skip initialization if Demo is already registered. Replace `RUN_DIR` below with the directory printed by the first command.
+
+```sh
+python loyatrace.py run --questions examples/joint-questions.json
+python loyatrace.py review --from-run "RUN_DIR"
+python loyatrace.py review --from-run "RUN_DIR" --answers examples/joint-answers.json
+```
+
+1. In the [question file](../examples/joint-questions.json), list the original question, claim IDs, goals, steps and decision criteria. LoyaTrace resolves registered versions from `goals` and saves the question and corresponding proof records. Choose one of `--questions`, `--predict` and `--claims-spec`. Omit `examples/demo.json` here because it already declares a prediction.
+2. The second command generates an `answers.json` template and lists unanswered items. Fill in each `quote` with one sentence and provide one entry in `arguments` per step. Separate English and Chinese sentences. Leave the experimental record intact.
+3. The third command uses the [example answers](../examples/joint-answers.json). Substitute your file. You may include `values` and `prediction` per precision. The report marks automatically populated fields. A computed value cannot show that the author reported it. Both example claims should await independent review with exit code 4.
+
+For imported records add `--receipt-sha256 "RECEIPT"` to `review`. See [moving and reproducing runs](../README.en.md#moving-and-reproducing-runs). Compare the detected wording with the measurements. Reviewers still need to check reasoning, wording, omissions and scope when no numerical conflict was found.
+
+### Use a full specification
+
+Use the `spec.json` and `submission.json` next to the claim report as format examples. Save new files in `work/` and leave the original evidence directory intact.
 
 - **Question.** Include `question`, `domain`, `quantifiers`, a nonempty `premises` list, `conclusion` and `bindings`. For experiments, include `scoring` and make sure the adapter uses the same rule.
 - **Parts of the question.** Specify `scope`, `goals`, `witness` and `steps`. In a step, `P1` refers to the first premise and `S1` refers to the first earlier step. Include a registered goal or metric and a `target` in each step. The answer supplies the reasoning as `argument`.
@@ -117,7 +135,7 @@ python -X utf8 pytorch_bridge/check.py --claims-spec work/spec.json
 python -X utf8 tools/claims.py --spec work/spec.json --submission work/submission.json
 ```
 
-Pass `--claims-spec` at experiment launch to record these criteria as `预定判据` (specified in advance). An analysis using a different list after the run is a `事后观察` (post hoc observation). The claim checker reads stored evidence. Use the literal values `复算旧记录` for `execution` and `指定正式存档` for `proof_origin` where applicable.
+Use `--claims-spec`, `--questions` or `--predict` before the experiment to record these criteria as `预定判据` (specified in advance). An analysis using a different list after the run is a `事后观察` (post hoc observation). The claim checker reads stored evidence. Use the literal values `复算旧记录` for `execution` and `指定正式存档` for `proof_origin` where applicable.
 
 ## Independent review and citation decisions
 

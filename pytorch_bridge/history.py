@@ -2,7 +2,8 @@
 from pathlib import PureWindowsPath
 import re
 
-from verify import identifier, load, sha
+from verify import COMMON, SPEC, identifier, load, sha, hashes
+from check_all import verified_proof
 from .diagnose import check, TOLERANCE
 from .evidence import check_groups, checked_archive, digest, process_checks
 
@@ -39,7 +40,8 @@ def report(plan, result):
                           "查询位置 -1 表示输入末位。Softmax 计算使用 FP32。", ""]
     for name, p in result["proofs"].items():
         labels = "、".join("Goal." + g for g in p["statements"])
-        lines.append(f"- [{name}](../../../{p['report']}) 的 {labels} 通过本轮内核检查。")
+        link = f"proofs/{name}/报告.md" if plan.get("proof_copies") else "../../../" + p["report"]
+        lines.append(f"- [{name}]({link}) 的 {labels} 通过本轮内核检查。")
     if not result["proofs"]:
         lines.append("本轮没有绑定 Lean 命题，仅核对数值与实验记录。")
     lines += ["", "## PyTorch 干预实验", "",
@@ -114,12 +116,37 @@ def receipts(folder, plan):
     return expected
 
 
+def proof_files(names):
+    required = {*COMMON, *SPEC, "Proof.lean"}
+    check(set(names) in (required, required | {"torchlean.lock.json", "torchlean_deps.py"}),
+          "正式证明源码清单不符")
+    return [*names, "check.log", "result.json", "报告.md", "SHA256SUMS"]
+
+
+def verify_copy(folder, name, plan, ref):
+    """用启动前的文件指纹和实际证明收据核对同轮证明。"""
+    binding = plan["bindings"][name]
+    copied = folder / "proofs" / name
+    expected = plan["inputs"]["formal"][name]
+    files = {k: (copied / k).read_bytes() for k in expected}
+    check(hashes(files) == expected, f"{name} 证明源码与实验计划不符")
+    check(sha((copied / "SHA256SUMS").read_bytes()) == ref["receipt_sha256"], f"{name} 证明收据不符")
+    record = verified_proof(copied, name, binding["pin"], files)
+    statements = {g["id"]: g["statement"] for g in record["audit"]["goals"]}
+    check(ref["statements"] == {k: statements[k] for k in binding["goals"]}, f"{name} 所引公式不符")
+
+
 def replay(folder, trusted=None, *, verbose=True):
+    folder = folder.resolve()
     plan = checked_archive(folder)
     if plan.get("schema") == 2:
         sources = {n for n in plan["inputs"]["files"] if n not in ("checkpoint", "data") and not n.startswith("asset/")}
         required = {"plan.json", "origin.json", "request.json", "result.json", "报告.md", "SHA256SUMS"}
         required.update("source/" + name for name in sources)
+        if plan.get("proof_copies"):
+            for name in plan["bindings"]:
+                files = proof_files(plan["inputs"]["formal"][identifier(name)])
+                required.update(f"proofs/{name}/{key}" for key in files)
         required.update(f"raw-{d}.json" for d in plan["dtypes"])
         required.update(tag + ext for tag in [*plan["bindings"], "model"] for ext in (".log", ".stderr", ".exit.json"))
         check(required == {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()},
@@ -128,11 +155,16 @@ def replay(folder, trusted=None, *, verbose=True):
     if trusted is not None:
         check(trusted.lower() == receipt, "外部收据指纹不符")
     expected = receipts(folder, plan)
+    if plan.get("schema") == 2 and "claims_spec" in plan:
+        from tools.claim_spec import archived_question
+        archived_question(folder, plan)
     groups = check_groups(folder, plan, expected)
     saved = load(folder / "result.json")
     check(set(saved["proofs"]) == set(plan["bindings"]), "所列证明不完整")
     for name, binding in plan["bindings"].items():
         ref = saved["proofs"][name]
+        if plan.get("proof_copies"):
+            verify_copy(folder, name, plan, ref)
         first = (folder / (name + ".log")).read_text(encoding="utf8").splitlines()[0].replace("\\", "/")
         match = re.fullmatch(rf"正在检查 {name}　(runs/check/{name}/\d{{8}}-\d{{6}}-\d{{6}})", first)
         check(match and ref["report"] == match[1] + "/报告.md"

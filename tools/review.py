@@ -13,18 +13,25 @@ from verify import ROOT, RUNS, decode, load, registry, require, sha, snapshot, w
 FIELDS = ("question", "domain", "quantifiers", "premises", "conclusion")
 
 
-def formal(name, binding, ref):
+def formal(name, binding, ref, *, verified_copy=None):
     """按路径和收据双重定位。禁止用另一次通过记录填补缺失的引用。"""
     pin = binding["pin"]
-    require(registry().get(name) == pin, f"{name} 登记指纹不同")
-    report = (ROOT / ref["report"]).resolve()
-    require(report.name == "报告.md", f"{name} 非正式报告")
-    folder = report.parent
-    record = formal_record(folder, name, pin)
+    if verified_copy is None:
+        require(registry().get(name) == pin, f"{name} 登记指纹不同")
+        report = (ROOT / ref["report"]).resolve()
+        require(report.name == "报告.md", f"{name} 非正式报告")
+        folder = report.parent
+        record = formal_record(folder, name, pin)
+    else:
+        # history.replay 已把本轮副本与启动前的源码、内核日志和所引收据逐一比对。
+        folder = verified_copy
+        report = folder / "报告.md"
+        record = load(folder / "result.json")
+        require(record["pin"] == pin and record["name"] == name, f"{name} 副本与原题不符")
     receipt = sha((folder / "SHA256SUMS").read_bytes())
     require(receipt == ref["receipt_sha256"], f"{name} 证明轮次或收据不一致")
     upstream = {}
-    if "torchlean.lock.json" in record["sha256"]:
+    if verified_copy is None and "torchlean.lock.json" in record["sha256"]:
         from torchlean_deps import workspace, checked_library
         files = snapshot(name)
         checked_library(files)

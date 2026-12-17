@@ -1,0 +1,35 @@
+{
+  "question": "本次两道题在指定份额后答对数是否减少？若指定份额后答对零道，按两次作答分别计数，答对数之和是否等于基线答对数？",
+  "domain": "演示模型在同两道题上的两次作答，答对数是自然数。",
+  "quantifiers": "逐一核对本次精度，右加零的等式适用于任意自然数。",
+  "premises": [
+    "使用固定权重，模型处于评估模式。",
+    "目标键可见且至少存在一个干扰键。",
+    "分数为无偏置、固定增益的余弦相似度。",
+    "两组分别计数，不按题目去重。"
+  ],
+  "conclusion": "只判断这两组读数和计数等式，不推广到其他输入。",
+  "scoring": "cosine",
+  "claims": [
+    {
+      "id": "counts", "kind": "experiment", "goals": [],
+      "question": "指定份额后答对数是否减少？",
+      "scope": "本次两道题和所列精度。",
+      "steps": [{"uses": ["baseline.correct", "promote.correct"], "target": "比较两次的答对数"}],
+      "metrics": {"baseline.correct": 0, "promote.correct": 0},
+      "prediction": {"metric": "promote.correct", "op": "<", "value": "baseline.correct", "atol": 0}
+    },
+    {
+      "id": "sum", "kind": "joint", "goals": ["Demo.Goal.main"],
+      "witness": {"Demo.Goal.main": "无此要求"},
+      "question": "指定份额后是否答对零道，从而两次的答对数之和等于基线答对数？",
+      "scope": "本次两组的答对数相加，数学等式只用于自然数。",
+      "steps": [
+        {"uses": ["promote.correct"], "target": "核对第二组为零"},
+        {"uses": ["S1", "baseline.correct", "Demo.Goal.main", "P4"], "target": "把基线答对数代入自然数右加零等式"}
+      ],
+      "metrics": {"baseline.correct": 0, "promote.correct": 0},
+      "prediction": {"metric": "promote.correct", "op": "=", "value": 0, "atol": 0}
+    }
+  ]
+}

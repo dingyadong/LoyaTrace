@@ -27,7 +27,7 @@ BASE = RUNS / "tests" / datetime.now().strftime("%Y%m%d-%H%M%S-%f") / "portable"
 def project(name):
     dest = BASE / name
     dest.mkdir(parents=True)
-    for key in (*COMMON, "init.py", "check_all.py", "loyatrace.py", "VERSION", "table_model.py",
+    for key in (*COMMON, "init.py", "check_all.py", "loyatrace.py", "VERSION", "requirements-llama.txt", "table_model.py",
                 "examples/demo.json", "examples/demo.yaml", "examples/table.json"):
         (dest / key).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / key, dest / key)

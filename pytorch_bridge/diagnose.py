@@ -11,6 +11,10 @@ def check(ok, message):
         raise ValueError(message)
 
 
+class BoundConflict(ValueError):
+    """实测越过理论边界及容差，需重新核对证据。"""
+
+
 def share(n, gap):
     # 1 / (1 + n * exp(-gap))，分开计算以免极端负分差溢出。
     if gap < 0:
@@ -46,7 +50,8 @@ def bounds(row, site, dtype):
     check(0 < p < 1, "要求的份额须在 0 与 1 之间")
     gap = s[idx] - max(s[:idx] + s[idx + 1:])
     floor = share(n, gap)
-    check(w[idx] >= floor - tol, "实测份额低于 注意力份额下界且超过数值容差")
+    if w[idx] < floor - tol:
+        raise BoundConflict("实测份额低于注意力份额下界且超过数值容差")
     data = dict(distractors=n, gap=gap, weight=w[idx], softmax_abs_error=discrepancy,
                 lower=floor, gap_needed=math.log(n) + math.log(p) - math.log1p(-p),
                 gap_sufficient=floor >= p, ceiling=None, required=p)
@@ -57,7 +62,8 @@ def bounds(row, site, dtype):
         error = max(abs(a / g - b) for a, b in zip(s, ref))
         check(error <= tol, "分数与无偏置单组余弦不符，不能套用余弦界")
         limit = share(n, 2 * g)
-        check(w[idx] <= limit + tol, "实测份额高于 余弦份额上界 且超过数值容差")
+        if w[idx] > limit + tol:
+            raise BoundConflict("实测份额高于余弦份额上界且超过数值容差")
         data.update(ceiling=limit, score_abs_error_normalized=error)
     else:
         check(site["scoring"] == "softmax", "未支持的打分契约")

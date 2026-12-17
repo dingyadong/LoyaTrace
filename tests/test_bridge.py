@@ -110,6 +110,7 @@ from pathlib import Path
 dest = Path({str(target)!r})
 if sys.argv[1:] == ["--claims-spec", "spec.json"]:
     dest.mkdir(parents=True)
+    print("UserWarning: different environment", file=sys.stderr, flush=True)
     print("本轮目录", dest)
 elif sys.argv[1:] == ["--audit", str(dest)] and dest.exists():
     print("仅按存档复算")
@@ -119,6 +120,8 @@ else:
         with patch.object(check_all, "ROOT", self.dest), patch.object(check_all, "RUNS", runs):
             ok, _ = check_all.bridge(sys.executable, runs, Path("spec.json"))
         self.assertTrue(ok)
+        self.assertIn("UserWarning", (runs / "bridge.stderr").read_text(encoding="utf-8"))
+        self.assertNotIn("UserWarning", (runs / "bridge.log").read_text(encoding="utf-8"))
         self.assertIn("仅按存档复算", (runs / "bridge.log").read_text(encoding="utf-8"))
 
     def test_full_rejects_reused_run(self):

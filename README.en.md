@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.02 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
+**v0.02.1 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
 
 LoyaTrace is a local command-line tool for checking mathematical proofs and reviewing machine learning experiments. Researchers can use it to check their own work or review a collaborator’s results.
 
@@ -48,7 +48,15 @@ python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0
 
 Replace `RUN_DIR` with the experiment directory printed by the first command. The example registers a predicted drop in the number of correct answers before measuring the baseline, the assigned weight and the zero weight. The untrained model gets 2, 0 and 2 of the two examples right. The review command fills in the evidence references, counts and draft sentence. Omit both numbers for an observed summary. Try `--after 2` to see an incorrect count rejected.
 
-Matching counts give **exit code 4, independent review pending**. You can use the measurement report immediately. To approve specific wording for citation, an independent reviewer must still check the question, quantifiers, reasoning and scope. The reviewer saves a separate copy of `blank.json`, provides reasons and communicates its digest independently. When using `--quote`, supply the two numbers claimed in the sentence. The software does not infer its meaning.
+Matching counts give **exit code 4, independent review pending**. You can use the measurement report immediately. To approve specific wording for citation, an independent reviewer must still check the question, quantifiers, reasoning and scope. The reviewer saves a separate copy of `blank.json`, provides reasons and communicates its digest independently.
+
+Use `--quote` on its own or together with `--before` and `--after`. Here the submitted counts are correct, but the sentence reports 2 correct answers after intervention. The check rejects that sentence with exit code 1.
+
+```sh
+python loyatrace.py review --from-run "RUN_DIR" --before 2 --after 0 --quote "Correct answers changed from 2 to 2."
+```
+
+The report distinguishes numbers in the sentence, submitted values and recomputed readings. The parser recognizes a limited set of Chinese and English expressions. Wording it misses, quantifiers and inferences still need review. For several answers or a claim that also cites Lean, see [the joint example](docs/claims.en.md#review-several-claims-together).
 
 ```sh
 python loyatrace.py hash "opinion.json"
@@ -61,8 +69,11 @@ Use the relevant directory under `runs/claims/` for `REVIEW_DIR`. Obtain `SHA256
 
 The [sample config](examples/llama.json) selects SmolLM2-135M. The download script fetches a pinned configuration, tokenizer and single weight file, verifying all three SHA256 values. Existing files are verified in place. Inference uses only local files under `work/SmolLM2-135M/`.
 
+Use a dedicated Python environment with PyTorch already installed for the device. `deps` checks the [tested Llama dependencies](requirements-llama.txt). Only run `deps --install` if needed. It may change package versions in that interpreter. The probe depends on internal interfaces in `transformers==4.57.3`. Other versions need numerical validation. Historical review needs none of these packages.
+
 ```sh
-python -m pip install transformers==4.57.3 tokenizers==0.22.2 safetensors==0.8.0
+python loyatrace.py deps
+python loyatrace.py deps --install
 python examples/fetch_model.py
 python loyatrace.py run examples/llama.json
 python loyatrace.py reproduce "RUN_DIR" examples/llama.json --device cpu
@@ -73,6 +84,17 @@ The last token of each of the [six texts](examples/next_token.json) is held out 
 To compare counts, add `--predict same`, `--predict increase` or `--predict decrease` before running the experiment. Use `review --from-run "RUN_DIR"` on that new run. The review checks the predicted direction and reported counts separately. Predictions cannot be added retroactively.
 
 ## Moving and reproducing runs
+
+Share the complete `RUN_DIR` and send the 64-character digest saved at execution in `runs/receipts/<id>.sha256` through a separate trusted channel. It identifies the exact bytes of the experiment’s `SHA256SUMS` file. Check for private inputs, code and local paths before sharing. On the receiving machine, replace `RECEIPT` with that digest and use a trusted copy of LoyaTrace.
+
+```sh
+python loyatrace.py audit "RUN_DIR" --trusted-sha256 "RECEIPT"
+python loyatrace.py review --from-run "RUN_DIR" --receipt-sha256 "RECEIPT"
+```
+
+`audit` reads the record in place. `review` checks external records before copying them into `runs/bridge/` and rejects a conflicting run ID. New preregistered runs carry the question and, for joint claims, the proof records used in that run. The recipient only needs the Python standard library. Review requires no GPU, weights, local registry or Lean. It checks archived evidence without executing snapshots, rechecking proofs in Lean or running inference. Older records need preregistered criteria for this workflow and may require the original matching proof records.
+
+You can recompute counts with just the directory. A missing local execution receipt and missing independent digest block citation. A mismatch fails review. The opinion file, ZIP and experiment have separate digests. Supply `--receipt-sha256 "RECEIPT"` again when using `review --packet` with an opinion on an imported run.
 
 | Goal | Append to `python loyatrace.py` | Evidence |
 | --- | --- | --- |
@@ -215,10 +237,10 @@ The [build script](torchlean_deps.py) fetches pinned versions of TorchLean and F
 ```sh
 python loyatrace.py check
 python loyatrace.py check --pytorch
-python loyatrace.py check --torchlean --experiment examples/llama.json
+python loyatrace.py check --workers 2 --torchlean --experiment examples/llama.json
 ```
 
-The first checks registered studies and runs tests. When PyTorch and NumPy are installed, tests include synthetic model runs in isolated projects. The second also archives and strictly checks a new demo experiment. The third adds positive and negative TorchLean causal mask tests and the pretrained experiment. Prepare those dependencies and weights first. Registration waits during a full run and input fingerprints are compared before and after.
+The first checks registered studies and runs tests. When PyTorch and NumPy are installed, tests include synthetic model runs in isolated projects. The second also archives and strictly checks a new demo experiment. The third adds positive and negative TorchLean causal mask tests and the pretrained experiment. Prepare those dependencies and weights first. Registration waits during a full run and input fingerprints are compared before and after. Set `--workers` on `check` or `check_all.py` to limit concurrency (default 4, minimum 1). Standard output and diagnostics go to separate `.log` and `.stderr` files.
 
 See `最新复核.md` and `runs/full/<run-id>/summary.md`. **`全套复核通过` means that the checks listed in that invocation passed.** Submit the exact wording you wish to cite to the [claim checker](tools/claims.py) separately.
 

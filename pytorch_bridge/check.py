@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify import ROOT, RUNS, hashes, load, registry, snapshot, write_json
 from pytorch_bridge.diagnose import check, TOLERANCE
 from pytorch_bridge.evidence import (check_groups, contracts, digest, execute, proof_record, seal)
-from pytorch_bridge.history import commands, receipts, replay, report, result_for
+from pytorch_bridge.history import commands, proof_files, receipts, replay, report, result_for
 from pytorch_bridge.probe import DTYPES
 from pytorch_bridge.runtime import adapter, configure_device, dependency_files, file_hash, locate
 
@@ -40,6 +40,8 @@ def prepare(request, origin=None, overrides=None, *, copies=None):
         question = load(ROOT / module.QUESTION)
         plan["bindings"] = contracts(question, registry(), site["scoring"], module.QUESTION_SHA256)
     plan["question"] = question
+    if plan["bindings"]:
+        plan["proof_copies"] = True
     assets = dependency_files(module, plan)
     files = {name: file_hash(f) for name, f in assets.items()}
     if copies:
@@ -96,10 +98,23 @@ def run(request):
             print("正在运行", tag, plan["environment"]["device"], flush=True)
             execute(folder, tag, argv, digest(plan))
         result = assess(folder, plan)
+        for name, ref in result["proofs"].items():
+            src = (ROOT / ref["report"]).parent
+            dest = folder / "proofs" / name
+            dest.mkdir(parents=True)
+            for key in proof_files(plan["inputs"]["formal"][name]):
+                (dest / key).write_bytes((src / key).read_bytes())
         (folder / "报告.md").write_text(report(plan, result), encoding="utf-8")
         write_json(folder / "result.json", result)
         (folder / "SHA256SUMS").write_bytes(seal(folder))
         replay(folder, verbose=False)
+        receipt = file_hash(folder / "SHA256SUMS")
+        # 本机另存执行时收据。导入的记录不能写入此目录。
+        anchors = RUNS / "receipts"
+        anchors.mkdir(exist_ok=True)
+        with (anchors / (folder.name + ".sha256")).open("x", encoding="ascii") as f:
+            f.write(receipt)
+        print("实验收据 SHA256", receipt)
     except (Exception, KeyboardInterrupt):
         write_json(folder / "failure.json", dict(status="未通过", traceback=traceback.format_exc()))
         raise
@@ -141,10 +156,15 @@ def request_from(options):
     check(isinstance(cfg["dtypes"], list), "dtypes 应为精度数组")
     spec = cfg.pop("claims_spec", None)
     prediction = cfg.pop("predict", None)
+    questions_file = cfg.pop("questions", None)
+    check(sum(v is not None for v in (prediction, spec, questions_file)) <= 1,
+          "--predict、--claims-spec、--questions 只能选一项")
     cfg["site"] = site
     if spec is not None:
-        check(prediction is None, "已有预登记清单时不能另设预测")
         cfg["claims_spec"] = load(ROOT / spec)
+    if questions_file is not None:
+        from tools.quick_review import questions
+        cfg["claims_spec"] = questions(prepare(cfg), ROOT / questions_file)
     if prediction is not None:
         from tools.quick_review import preregister
         cfg["claims_spec"] = preregister(prepare(cfg), prediction)
@@ -163,6 +183,7 @@ def parser(repeat=False):
     p.add_argument("--required", type=float)
     p.add_argument("--dtypes", nargs="+", choices=tuple(DTYPES))
     p.add_argument("--device", choices=["cpu", "cuda", "auto"])
+    p.add_argument("--questions", help="从一份问题文件绑定命题版本并预登记多项判据")
     p.add_argument("--predict", choices=["increase", "decrease", "same"])
     return p
 

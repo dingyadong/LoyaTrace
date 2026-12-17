@@ -23,7 +23,11 @@ def adapter(name):
         return demo
     path = HERE / "adapters" / (identifier(name) + ".py")
     check(path.is_file() and path.resolve().parent == HERE / "adapters", f"未知本地适配器 {name}")
-    return importlib.import_module("pytorch_bridge.adapters." + name)
+    try:
+        return importlib.import_module("pytorch_bridge.adapters." + name)
+    except ImportError as err:
+        hint = "请用 deps 核对版本，或执行 deps --install。" if name == "llama" else "请核对适配器依赖。"
+        raise ImportError(f"无法加载 {name}。{err}。{hint}") from err
 
 
 def file_hash(path):
@@ -38,9 +42,12 @@ def dependency_files(module, plan):
     code = [HERE / (name + ".py") for name in SHARED]
     code += [Path(module.__file__), ROOT / "check_all.py", ROOT / "verify.py", ROOT / "VERSION"]
     if "claims_spec" in plan:
-        code += [ROOT / "tools/claim_spec.py", ROOT / "tools/review.py", ROOT / plan["claims_spec"]["source"]]
+        code += [ROOT / "tools/quick_review.py", ROOT / "tools/claim_spec.py", ROOT / "tools/review.py",
+                 ROOT / plan["claims_spec"]["source"]]
     else:
         code.append(ROOT / module.QUESTION)
+    if plan["adapter"] == "llama":
+        code.append(ROOT / "requirements-llama.txt")
     paths = {p.resolve().relative_to(ROOT).as_posix(): p for p in code}
     check(not any(k in ("checkpoint", "data") or k.startswith("asset/") for k in paths), "源码占用保留输入名")
     inputs = [Path(p).resolve() for p in module.sources(plan)]

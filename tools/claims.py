@@ -57,8 +57,7 @@ def checked_review(blob, trusted, issues):
         return {}
 
 
-def evaluate(spec, sub, blob=None, trusted=None):
-    q = registered(spec)
+def evaluate(spec, sub, blob=None, trusted=None, *, receipt_sha256=None):
     review.identity(sub)  # 拒绝非有限 JSON 数字。
     require(isinstance(sub, dict) and isinstance(sub.get("text"), str) and isinstance(sub.get("answers"), list),
             "须提供完整正文 text 和逐条回答 answers")
@@ -68,6 +67,25 @@ def evaluate(spec, sub, blob=None, trusted=None):
     require(isinstance(sub.get("conjectures", []), list) and
             all(isinstance(g, dict) and type(g.get("line")) is int and isinstance(g.get("quote"), str)
                 for g in sub.get("conjectures", [])), "另列猜想须提供行号和原句")
+    version = review.identity(spec)
+    execution, result = None, None
+    if any(c["kind"] != "math" for c in spec["claims"]):
+        try:
+            execution, result = replay(spec, sub.get("experiment"), receipt_sha256)
+        except BAD_RECORD as exc:
+            execution = dict(status="记录无效", source=sub.get("experiment"), paths={}, issues=[problem(exc)],
+                             recomputed=False)
+    else:
+        require(receipt_sha256 is None, "纯数学项不使用实验收据指纹")
+    if result and execution["timing"] == "预定判据":
+        q = execution["question"]
+        path = RUNS / "claims/specs" / (version + ".json")
+        if path.exists():
+            require(load(path) == dict(spec=spec, original=q), "本地原题登记与执行时清单不符")
+    else:
+        q = registered(spec)
+        if result and review.identity(q) != review.identity(execution["question"]):
+            execution["issues"].append(issue("原题与实验计划所列题意不符"))
     ids = [c["id"] for c in spec["claims"]]
     lines, by_id, extras, issues = paragraphs(sub, ids)
     notes = checked_review(blob, trusted, issues)
@@ -76,16 +94,14 @@ def evaluate(spec, sub, blob=None, trusted=None):
                           "execution", "experiment", "conditions", "proofs"}
     if other:
         common.append(issue(f"存在未绑定的回答字段 {sorted(other)}"))
-    version = review.identity(spec)
     compare(common, "原题版本", version, sub.get("spec_sha256"))
     for k, label in (("domain", "定义域"), ("quantifiers", "量词"), ("premises", "必要前提")):
         compare(common, label, q[k], sub.get("frame", {}).get(k))
     refs = sub.get("proofs", {})
     for name in refs.keys() - q["bindings"].keys():
         common.append(issue(f"原题未绑定的课题 {name}"))
-    records, errors = proofs(q, refs)
-    execution, result = None, None
-    if any(c["kind"] != "math" for c in spec["claims"]):
+    records, errors = proofs(q, refs, execution)
+    if execution is not None:
         conditions = sub.get("conditions", {})
         scoring = conditions.get("site", {}).get("scoring")
         if scoring and scoring != spec["experiment"]["site"]["scoring"]:
@@ -94,10 +110,6 @@ def evaluate(spec, sub, blob=None, trusted=None):
             compare(model_issues, f"实测范围 {k}", v, conditions.get(k))
         for k in conditions.keys() - spec["experiment"].keys():
             model_issues.append(issue(f"未登记的实测条件 {k}"))
-        try:
-            execution, result = replay(spec, sub.get("experiment"))
-        except BAD_RECORD as exc:
-            execution = dict(status="执行待核实", source=sub.get("experiment"), paths={}, issues=[problem(exc)])
         if result:
             for name, actual in result["proofs"].items():
                 if name not in records:
@@ -118,8 +130,10 @@ def evaluate(spec, sub, blob=None, trusted=None):
             common.append(issue("只核对指定正式存档，不能声称本次汇总重新运行了证明"))
     if notes.keys() - set(ids):
         issues.append(issue("独立意见含未知编号"))
+    # 独立意见固定材料本身。每台机器另行核实外部收据，缺失时仍不能引用。
+    material_execution = execution and {k: v for k, v in execution.items() if k not in ("receipt_trust", "issues")}
     context = dict(original=q, spec=spec, submission=sub, proofs=records, proof_errors=errors,
-                   execution=execution, unbound=extras)
+                   execution=material_execution, unbound=extras)
     packet = dict(context=context, claims={})
     blank = dict(claims={})
     rows = []
@@ -132,6 +146,7 @@ def evaluate(spec, sub, blob=None, trusted=None):
                        coverage="提交格式错误", issues=[issue(f"回答字段无效 {exc}")], formulas={}, steps=[],
                        proof="待核实", execution="待核实", metrics={}, prediction="待核实", generated=[])
         checked = {k: v for k, v in row.items() if k != "issues"}
+        evidence_issues = row["issues"].copy()
         packet["claims"][key] = checked
         material = dict(context=context, claim=checked)
         fields = review_fields(c)
@@ -144,6 +159,19 @@ def evaluate(spec, sub, blob=None, trusted=None):
         adjudicate(row, material, fields, note)
         row["packet_sha256"] = blank["claims"][key]["packet_sha256"]
         row["citable"] = not issues and not row["issues"]
+        if row["citable"]:
+            row["verdict"] = "已核对，可按范围引用"
+        elif execution and c["kind"] != "math" and not execution["recomputed"]:
+            row["verdict"] = execution["status"] + "，未完成复算"
+        elif execution and (c["kind"] != "math" or execution.get("proof_copies")) and any(
+                x["code"] == 1 for x in execution["issues"]):
+            row["verdict"] = "实验收据或引用不符"
+        elif any(x["code"] == 1 for x in issues + row["issues"]):
+            row["verdict"] = "结论与证据不符" if any(x["code"] == 1 for x in evidence_issues) else "审查材料不符"
+        elif evidence_issues or issues:
+            row["verdict"] = "证据不足或覆盖不全"
+        else:
+            row["verdict"] = "待独立复核"
         rows.append(row)
     all_issues = issues + [r for row in rows for r in row["issues"]]
     code = 1 if any(x["code"] == 1 for x in all_issues) else 2 if all_issues else 0
@@ -158,14 +186,14 @@ def evaluate(spec, sub, blob=None, trusted=None):
     return summary, packet, blank
 
 
-def report(dest, spec, sub, blob=None, trusted=None, *, pending_exit=2):
+def report(dest, spec, sub, blob=None, trusted=None, *, pending_exit=2, receipt_sha256=None):
     dest.mkdir(parents=True)
     write_json(dest / "spec.json", spec)
     write_json(dest / "submission.json", sub)
     if blob is not None:
         (dest / "opinion.json").write_bytes(blob)
     try:
-        summary, packet, blank = evaluate(spec, sub, blob, trusted)
+        summary, packet, blank = evaluate(spec, sub, blob, trusted, receipt_sha256=receipt_sha256)
         write_json(dest / "packet.json", packet)
         write_json(dest / "blank.json", blank)
     except BAD_RECORD as exc:
@@ -173,6 +201,7 @@ def report(dest, spec, sub, blob=None, trusted=None, *, pending_exit=2):
                        skipped=["输入无效，未通过核验。"])
     if summary["exit"] == 2:
         summary["exit"] = pending_exit
+    summary["external_receipt_sha256"] = receipt_sha256
     write_json(dest / "result.json", summary)
     (dest / "报告.md").write_text(markdown(summary, dest), encoding="utf-8")
     return summary["exit"]
