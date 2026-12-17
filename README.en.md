@@ -1,20 +1,28 @@
-# LoyaTrace
+# LoyaTrace · Check the evidence behind AI research claims
 
-**v0.01 · In testing**　|　[简体中文](README.md) · English　|　[Claim review guide](docs/claims.en.md)
+**v0.01 · In testing**　|　[简体中文](README.md) · English　|　[Quick start](#quick-start) · [Claim review guide](docs/claims.en.md)
 
-LoyaTrace is a local command-line tool for checking mathematical arguments and PyTorch results reported by AI assistants. Pick a sentence in a report and use its claim ID to find the original question, the assumptions, the proposition checked by Lean 4, the individual measurements and the independent review.
+**An AI assistant writes “we proved it” or “the experiment confirmed it.” Can you cite that sentence in a paper?**
 
-> **This project is in testing.** Input formats, model adapters and report fields may change. The tool gives separate verdicts for formal proofs, experiment records and the wording you intend to cite. Keep the source version and the original records. Ask an independent reviewer to check that the formula captures the question.
+LoyaTrace is a local command-line tool for people who use AI in mathematics and machine learning research. It checks each submitted claim against the original question and the relevant proof or experiment. The report shows **which sentences have support, which contradict the records and what evidence is still missing**.
 
-The command-line messages and generated reports currently use Simplified Chinese. This guide includes the filenames and status labels you will see.
+It keeps three questions separate. **Is the proof valid? Did the experiment finish? Does the evidence support this sentence?**
 
-## An error you can reproduce
+## One experiment, two answers
 
-Suppose an AI assistant reports the following result.
+Suppose you ask an AI assistant whether a change to a model improved accuracy. The [included demo](examples/claims_demo.py) runs the experiment and checks two sample answers against the same observations.
 
-> After setting the target key’s attention weight to 80%, the model still classified both examples correctly in double precision.
+| What the answer says | What LoyaTrace finds | Can you cite it? |
+| --- | --- | --- |
+| “The model still got both examples right after the change.” | Counting the individual predictions gives **0 correct**. The report identifies the metric and the size of the error. | **No.** The count contradicts the records. |
+| “On these two examples, the number of correct predictions fell from 2 to 0.” | The counts match at all four tested precisions. | **Pending independent review.** A reviewer still needs to confirm that the wording reflects the scope of the experiment. |
 
-The [runnable example](examples/claims_demo.py) registers a criterion before starting a PyTorch process. It then evaluates the same inputs under three conditions. The table shows **correct predictions / samples** from a CPU run of this version with an untrained demo model and two synthetic inputs.
+The experiment ran successfully. Its results did not support the prediction that accuracy would improve. Even an accurate count on two samples cannot establish that the change hurts every model.
+
+<details>
+<summary>Inspect the measurements and an excerpt from the report</summary>
+
+The demo runs an untrained model on two synthetic inputs on CPU. Before the run, it specifies that the change should increase the number of correct predictions. It sets one attention head’s weight on a chosen key to 80% and also tests setting it to zero. Each cell shows **correct predictions / samples**.
 
 | Precision | Baseline | Target set to 80% | Target set to zero |
 | --- | ---: | ---: | ---: |
@@ -23,20 +31,29 @@ The [runnable example](examples/claims_demo.py) registers a criterion before sta
 | fp16 | 2 / 2 | 0 / 2 | 2 / 2 |
 | bf16 | 2 / 2 | 0 / 2 | 2 / 2 |
 
-The first sample alone exposes the problem. Its label is 1. The double-precision classification score changes from `+1.48518` to `−0.45379`, flipping the prediction. LoyaTrace recomputes the counts and points to `fp64 promote.correct`. The answer reported 2, the records give 0 and the tolerance for a count is zero.
+The first sample has label 1. Its double-precision classification score changes from `+1.48518` to `−0.45379`, flipping the prediction. The first answer reports two correct predictions after the change in double precision. The checker locates the discrepancy.
 
-What if the assistant reports the counts accurately? The numbers match, but an independent reviewer still needs to check the wording. **Did the run finish? Did the prediction hold? Can we cite the sentence?** Each question has its own answer. These two samples tell us how this model responded to this intervention. They cannot tell us whether increasing attention generally hurts accuracy.
+> fp64 promote.correct 报 2，复算 0，差 2，容差 0。
 
-## Choose a starting point
+In English, this means that the answer reported 2, the recomputed count was 0, the difference was 2 and the tolerance was 0.
 
-| Question | Entry point | Evidence |
-| --- | --- | --- |
-| Did the proof establish the registered proposition? | [verify.py](verify.py) and [Audit.lean](Audit.lean) | Rendered propositions, goal coverage, axiom dependencies and kernel logs |
-| Does a finite set of candidates determine a unique answer? | [table_model.py](table_model.py) | Consistent rows, unique answers, disagreements or counterexamples within the table |
-| What actually ran? | [pytorch_bridge/check.py](pytorch_bridge/check.py) | Plan, model and input fingerprints, per-sample observations, interventions and exit status |
-| Does the formalization match the question? | [tools/review.py](tools/review.py) | A review packet with the question, quantifiers, assumptions, definitions and exact formulas |
-| Did the answer omit a part, misquote a result or exceed its scope? | [tools/claims.py](tools/claims.py) | Sentence-level coverage, references, numerical differences, reviewer decisions and citation status |
-| Can I rerun the checks together? | [check_all.py](check_all.py) | A report covering registered studies, tests and optional PyTorch checks for that invocation |
+</details>
+
+## Three reasons to use LoyaTrace
+
+1. **Find omissions and changed assumptions.** List the parts of the question, their scope and the expected reasoning steps. If a submitted quantifier changes “for every natural number” to “for some natural number,” the report shows both versions. Lean 4 checks that the proof establishes the registered proposition.
+2. **Trace a number back to individual predictions.** For integrated PyTorch runs, LoyaTrace checks the model weights, inputs, process exit status and per-sample outputs, then recomputes the metrics. If you supply only a results table, the report identifies the missing execution evidence.
+3. **Separate predictions from explanations proposed after the fact.** LoyaTrace records whether the criterion was registered before the experiment. For claims combining theory and measurements, it also checks that the experiment and review cite the same proof run. An independent reviewer checks the wording for overreach.
+
+## What you supply and what you get
+
+Break the question into checkable parts, then submit the exact sentences and their evidence. You can use Lean alone for a mathematical claim or just the PyTorch records for an experimental claim. You get a readable Markdown report and a JSON result for your own scripts.
+
+**A chat transcript alone is insufficient.** This version checks the list and structured fields you provide. A reviewer still needs to confirm that the list covers the original question, the formula expresses it faithfully and the written argument makes sense. Input formats, model interfaces and report fields may change during testing.
+
+The command-line messages and generated reports currently use Simplified Chinese. This guide includes the filenames and status labels you will see.
+
+[Run the first example](#quick-start) · [Check your own answer](docs/claims.en.md) · [Connect your own model](#connect-your-own-pytorch-model)
 
 ## Quick start
 
@@ -91,6 +108,17 @@ python -X utf8 pytorch_bridge/check.py --audit "RUN_DIR"
 ```
 
 The arithmetic proof and the default PyTorch example are independent. The default experiment has an empty `bindings` object in [question.json](pytorch_bridge/question.json), so the report explicitly says it has no associated Lean proof. See the [claim review guide](docs/claims.en.md) to associate relevant theorems and criteria with a run in advance.
+
+## Find a command by task
+
+| Question | Entry point | Evidence |
+| --- | --- | --- |
+| Did the proof establish the registered proposition? | [verify.py](verify.py) and [Audit.lean](Audit.lean) | Rendered propositions, goal coverage, axiom dependencies and kernel logs |
+| Does a finite set of candidates determine a unique answer? | [table_model.py](table_model.py) | Consistent rows, unique answers, disagreements or counterexamples within the table |
+| What actually ran? | [pytorch_bridge/check.py](pytorch_bridge/check.py) | Plan, model and input fingerprints, per-sample observations, interventions and exit status |
+| Does the formalization match the question? | [tools/review.py](tools/review.py) | A review packet with the question, quantifiers, assumptions, definitions and exact formulas |
+| Did the answer omit a part, misquote a result or exceed its scope? | [tools/claims.py](tools/claims.py) | Sentence-level coverage, references, numerical differences, reviewer decisions and citation status |
+| Can I rerun the checks together? | [check_all.py](check_all.py) | A report covering registered studies, tests and optional PyTorch checks for that invocation |
 
 ## Check a mathematical argument
 
