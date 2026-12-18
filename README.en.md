@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.02.2 · In testing**　·　[简体中文](README.md)　·　[Quick start](#quick-start)　·　[User guide](docs/guide.en.md)　·　[MIT](LICENSE)
+**v0.02.2 · In testing**　·　[简体中文](README.md)　·　[Quick start](#quick-start)　·　[User guide](docs/guide.en.md)　·　[Apache 2.0](LICENSE)
 
 LoyaTrace is a local command-line tool for **checking Lean 4 proofs** and **recomputing scores from per-sample PyTorch outputs**.
 
@@ -102,4 +102,6 @@ python loyatrace.py audit "RUN_DIR"
 
 ## License
 
-LoyaTrace is available under the [MIT License](LICENSE). Third-party dependencies and separately downloaded models retain their own licenses.
+LoyaTrace is licensed under the [Apache License, Version 2.0](LICENSE). Third-party dependencies and separately downloaded models retain their own licenses.
+
+Copyright (c) 2026 dingyadong

@@ -1,6 +1,6 @@
 # LoyaTrace
 
-**v0.02.2 · 正在测试**　·　[English](README.en.md)　·　[快速上手](#快速上手)　·　[使用指南](docs/guide.zh-CN.md)　·　[MIT](LICENSE)
+**v0.02.2 · 正在测试**　·　[English](README.en.md)　·　[快速上手](#快速上手)　·　[使用指南](docs/guide.zh-CN.md)　·　[Apache 2.0](LICENSE)
 
 LoyaTrace 是一个本地命令行工具。它用 **Lean 4 检查数学证明**，也能根据 **PyTorch 的逐题输出**重新计算答对数和准确率。
 
@@ -102,4 +102,6 @@ python loyatrace.py audit "RUN_DIR"
 
 ## 许可证
 
-LoyaTrace 采用 [MIT 许可证](LICENSE)。第三方依赖和另行下载的模型遵循各自的许可条款。
+LoyaTrace 采用 [Apache 许可证 2.0](LICENSE)。第三方依赖和另行下载的模型遵循各自的许可条款。
+
+Copyright (c) 2026 dingyadong
