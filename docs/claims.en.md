@@ -2,7 +2,7 @@
 
 **LoyaTrace v0.02.2 · In testing**　|　[Back to overview](../README.en.md) · [简体中文](claims.zh-CN.md)
 
-Use the [unified CLI](../README.en.md#check-a-measurement) for automatic preparation of counts, evidence and joint claims. The guide also shows how to use the underlying scripts. Pending review returns 4 through the CLI and 2 in `tools/claims.py`.
+Use the [unified CLI](guide.en.md#check-a-measurement) for automatic preparation of counts, evidence and joint claims. The guide also shows how to use the underlying scripts. Pending review returns 4 through the CLI and 2 in `tools/claims.py`.
 
 This guide follows two sentences. The first cites a Lean check of an identity on natural numbers. The second reports the number of correct predictions after a PyTorch intervention. A joint claim needs a reason to connect the particular theorem to the particular measurement.
 
@@ -18,7 +18,7 @@ This guide follows two sentences. The first cites a Lean check of an identity on
 
 ## Example 1. Prepare a Lean result for review
 
-Follow the [quick start](../README.en.md). Record the path under `runs/check/Demo/…` printed by `verify.py check Demo`. We will call this directory `DEMO_RUN`. Use the specific formal run you intend to cite. A draft or a different check of the same goal cannot stand in for that run.
+[Check the example proof](../README.en.md#check-a-proof) first. Record the path under `runs/check/Demo/…` printed by `python loyatrace.py prove Demo`. We will call this directory `DEMO_RUN`. Use the specific formal run you intend to cite. A draft or a different check of the same goal cannot stand in for that run.
 
 Save the following UTF-8 file as `work/math_demo.py`. It creates `work/math/` and writes three example JSON files. If the directory already exists, inspect its contents first. The script refuses to overwrite the directory.
 
@@ -91,7 +91,7 @@ Expect exit code **1** and `量词不符` (quantifier mismatch). This check comp
 
 ## Example 2. Recompute a model measurement
 
-Run `python -X utf8 examples/claims_demo.py` with PyTorch and NumPy. The [example](../examples/claims_demo.py) registers a decrease in correct answers via `examples/demo.json`. Both submissions give 2 → 0. The first sentence says 2 → 0, the second says 2 → 2. The reviews should return 4 and 1 respectively. The demo script exits with 0 only when both checks behave as expected.
+Generate the demo files in the [quick start](../README.en.md#quick-start), then run `python -X utf8 examples/claims_demo.py` with PyTorch and NumPy. The [example](../examples/claims_demo.py) registers a decrease in correct answers via `examples/demo.json`. Both submissions give 2 → 0. The first sentence says 2 → 0, the second says 2 → 2. The reviews should return 4 and 1 respectively. The demo script exits with 0 only when both checks behave as expected.
 
 1. Open the second `runs/claims/<id>/报告.md` printed by the example. Find the exact experiment it references in `experiment.directory` in the adjacent `submission.json`.
 2. Inspect `plan.json` in that directory. Check the model, sample IDs, labels, precisions, intervention site and registered criteria. Compare `model.exit.json` and `model.log` for the command, timing, exit code and log fingerprint.
@@ -136,7 +136,7 @@ python loyatrace.py review --from-run "RUN_DIR" --answers examples/joint-answers
 2. The second command generates an `answers.json` template and lists unanswered items. Fill in each `quote` with one sentence and provide one entry in `arguments` per step. Separate English and Chinese sentences. Leave the experimental record intact.
 3. The third command uses the [example answers](../examples/joint-answers.json). Substitute your file. You may include `values` and `prediction` per precision. The report marks automatically populated fields. A computed value cannot show that the author reported it. Both example claims should await independent review with exit code 4.
 
-For imported records add `--receipt-sha256 "RECEIPT"` to `review`. See [moving and reproducing runs](../README.en.md#moving-and-reproducing-runs). Compare the detected wording with the measurements. Reviewers still need to check reasoning, wording, omissions and scope when no numerical conflict was found.
+For imported records add `--receipt-sha256 "RECEIPT"` to `review`. See [moving and reproducing runs](guide.en.md#moving-and-reproducing-runs). Compare the detected wording with the measurements. Reviewers still need to check reasoning, wording, omissions and scope when no numerical conflict was found.
 
 ### Use a full specification
 

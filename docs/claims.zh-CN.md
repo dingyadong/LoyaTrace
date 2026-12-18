@@ -2,7 +2,7 @@
 
 **LoyaTrace v0.02.2 · 正在测试**　|　[返回首页](../README.md) · [English](claims.en.md)
 
-用[统一入口](../README.md#核对一条实验读数)可自动整理实验记录、答对数和联合结论。下文也保留了直接调用底层脚本的例子。统一入口用退出码 4 表示待独立复核，底层 `tools/claims.py` 用 2。
+用[统一入口](guide.zh-CN.md#核对一条实验读数)可自动整理实验记录、答对数和联合结论。下文也保留了直接调用底层脚本的例子。统一入口用退出码 4 表示待独立复核，底层 `tools/claims.py` 用 2。
 
 这份指南用两个例子解释怎样核验一句话。第一个例子把一条自然数恒等式绑定到一次具体的 Lean 检查。第二个例子追查一次 PyTorch 干预的答对数。两者只在证据确实相关时才应合并成联合结论。
 
@@ -18,7 +18,7 @@
 
 ## 例一　从 Lean 报告生成审查材料
 
-先完成[快速上手](../README.md)。在 `verify.py check Demo` 的输出中找到本次 `runs/check/Demo/…` 目录，下面称为 `DEMO_RUN`。请使用实际目录，不能填 `runs/draft/`，也不要凭“最新”二字选择其他轮次。
+先[检查数学示例](../README.md#检查一个数学命题)。在 `python loyatrace.py prove Demo` 的输出中找到本次 `runs/check/Demo/…` 目录，下面称为 `DEMO_RUN`。请使用实际目录，不能填 `runs/draft/`，也不要凭“最新”二字选择其他轮次。
 
 把下列代码保存为 `work/math_demo.py`，编码为 UTF-8。它会新建 `work/math/` 并生成三份教学用 JSON。若该目录已经存在，请先检查已有材料，脚本不会覆盖它。
 
@@ -91,7 +91,7 @@ python -X utf8 tools/claims.py --spec work/math/spec.json --submission work/math
 
 ## 例二　复查模型实测
 
-在装有 PyTorch 和 NumPy 的环境执行 `python -X utf8 examples/claims_demo.py`。[示例](../examples/claims_demo.py)用 `examples/demo.json` 预先登记答对数减少。两次提交都填 2 → 0，第一次原句也写 2 → 0，第二次原句写 2 → 2。两次复核应分别返回 4 和 1。脚本只有在两种判定都符合预期时才返回 0。
+先按[快速上手](../README.md#快速上手)生成示例文件，再在装有 PyTorch 和 NumPy 的环境执行 `python -X utf8 examples/claims_demo.py`。[示例](../examples/claims_demo.py)用 `examples/demo.json` 预先登记答对数减少。两次提交都填 2 → 0，第一次原句也写 2 → 0，第二次原句写 2 → 2。两次复核应分别返回 4 和 1。脚本只有在两种判定都符合预期时才返回 0。
 
 1. 打开终端打印的第二份 `runs/claims/<编号>/报告.md`。从同目录 `submission.json` 的 `experiment.directory` 找到它引用的实验目录。
 2. 在该目录的 `plan.json` 中核对模型、样本 ID、标签、精度组、干预位置与判据清单。用 `model.exit.json` 和 `model.log` 对照子进程命令、时间、退出码和日志指纹。
@@ -136,7 +136,7 @@ python loyatrace.py review --from-run "RUN_DIR" --answers examples/joint-answers
 2. 第二条命令生成 `answers.json` 空表，尚未回答的项会列为缺失。按编号填写 `quote` 原句和 `arguments` 中与各步一一对应的理由。每条只写一句，中英文分句都要分开。不要编辑原始存档。
 3. 第三条命令使用[示例答案](../examples/joint-answers.json)。换成自己的文件即可。可以另给按精度分组的 `values` 和 `prediction`。省略时，报告标明哪些字段由程序补入。自动填入的读数不能证明作者曾经报告过它。样例两条都应待独立复核，退出码 4。
 
-合作复查时，在 `review` 命令上加 `--receipt-sha256 "RECEIPT"`。收据的传递和复算范围见[换机器与复现](../README.md#换机器与复现)。审查原句时，请对照报告中的实测值和识别出的文字。即使未发现数字冲突，审查者仍要核对论证、文字含义、遗漏项和适用范围。
+合作复查时，在 `review` 命令上加 `--receipt-sha256 "RECEIPT"`。收据的传递和复算范围见[换机器与复现](guide.zh-CN.md#换机器与复现)。审查原句时，请对照报告中的实测值和识别出的文字。即使未发现数字冲突，审查者仍要核对论证、文字含义、遗漏项和适用范围。
 
 ### 使用完整清单
 
