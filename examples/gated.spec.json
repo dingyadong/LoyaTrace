@@ -1,0 +1,24 @@
+{
+  "question": "对任意三行三维实数输入与相容权重，前向是否等于逐元素 Sigmoid 的因果注意力，先按 3/4 缩放点积，遮掉未来位置，聚合后由 SiLU 门控并加残差？",
+  "assumptions": ["三行三维输入，无填充，因果位置从零开始"],
+  "bindings": {
+    "input:x": ["input", [3, 3]],
+    "state:q": ["trainable", [3, 3]],
+    "state:v": ["fixed", [3, 3]]
+  },
+  "aliases": {},
+  "nodes": [
+    ["query", "mm", "input:x", "state:q"],
+    ["kt", "transpose", "input:x"],
+    ["dot", "mm", "query", "kt"],
+    ["scores", "scale", "dot", 0.75],
+    ["gate", "sigmoid", "scores"],
+    ["weights", "tril", "gate", 0],
+    ["value", "mm", "input:x", "state:v"],
+    ["context", "mm", "weights", "value"],
+    ["activation", "silu", "input:x"],
+    ["gated", "mul", "context", "activation"],
+    ["out", "add", "input:x", "gated"]
+  ],
+  "output": "out"
+}

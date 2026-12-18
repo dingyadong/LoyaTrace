@@ -38,7 +38,7 @@ class Bridge(unittest.TestCase):
 
     def test_incomplete_or_reused_review(self):
         example = dict(original=self.q, formulas={"test": "example"})
-        decisions = {k: dict(decision="一致", reason="测试用") for k in FIELDS}
+        decisions = {k: dict(decision="一致", reason=f"仅限单元测试，核对字段 {k}") for k in FIELDS}
         note = dict(reviewer="测试用", decisions=decisions, packet_sha256=identity(example))
         blob = json.dumps(note).encode()
         self.assertTrue(opinion(example, blob, sha(blob)))

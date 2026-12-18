@@ -2,6 +2,8 @@
 from collections import Counter
 import math
 
+LLAMA_TRANSFORMERS = ("4.57.1", "4.57.3")
+
 # 这是数值一致性检查的绝对容差，不是由 Lean 证明的舍入误差界。
 TOLERANCE = {"fp64": 1e-12, "fp32": 2e-5, "fp16": 0.004, "bf16": 0.035}
 
@@ -38,7 +40,8 @@ def bounds(row, site, dtype):
     tol = tolerance(site, dtype)
     s, w, visible = row["scores"], row["weights"], row["visible"]
     check(len(s) == len(w) == len(visible) == len(row["keys"]) > 1, "可见键、分数和权重数不符或没有干扰项")
-    check(visible == sorted(set(visible)) and site["target"] in visible, "可见位置重复、乱序或目标被遮蔽")
+    check(all(type(i) is int and i >= 0 for i in visible) and
+          visible == sorted(set(visible)) and site["target"] in visible, "可见位置重复、乱序或目标被遮蔽")
     idx = visible.index(site["target"])
     check(all(math.isfinite(x) for x in s) and all(0 <= x <= 1 for x in w), "分数或份额无效")
     peak = max(s)
@@ -115,6 +118,43 @@ def diagnosis(d, row, tol):
     return "份额达标且答对"
 
 
+def audit_projection(row, site, dtype):
+    """用 Python 双精度从原始 V、基线分布和约定份额复算，独立于 torch 与执行器。"""
+    w, visible, values = row["weights"], row["visible"], row["values"]
+    target, dim = visible.index(site["target"]), len(row["query_vector"])
+    mass = math.fsum(w[:target] + w[target + 1:])
+    tol = TOLERANCE[dtype]
+
+    def vector(v):
+        return len(v) == dim and all(type(x) in (int, float) and math.isfinite(x) for x in v)
+
+    check(type(row["length"]) is int and ("input_ids" not in row or row["length"] == len(row["input_ids"])),
+          "序列长度与输入不符")
+    check(dim and mass > 0 and len(values) == len(w) and all(map(vector, values)), "干预 V 或非目标质量无效")
+    for arm in (None, "promote", "erase"):
+        a = row[arm] if arm else row
+        weights = w
+        if arm:
+            p = site["required"] if arm == "promote" else 0.
+            wanted = [p if i == target else x / mass * (1 - p) for i, x in enumerate(w)]
+            dist = a["distribution"]
+            check(len(dist) == row["length"] > visible[-1] and
+                  all(type(x) in (int, float) and 0 <= x <= 1 and (x == 0 or i in visible)
+                  for i, x in enumerate(dist)), "干预后的遮蔽或权重错误")
+            weights = [dist[i] for i in visible]
+            check(a["weight"] == weights[target] and abs(math.fsum(weights) - 1) <= tol and
+                  all(abs(x - y) <= tol * max(y, 1e-5) + (6e-8 if dtype == "fp16" else 0)
+                      for x, y in zip(weights, wanted)), "干预份额或其他键比例错误")
+        check(vector(a["projected"]), "缺少实际投影向量或维度错误")
+        for x, column in zip(a["projected"], zip(*values)):
+            products = [u * v for u, v in zip(weights, column)]
+            check(abs(x - math.fsum(products)) <= tol * max(1, math.fsum(map(abs, products))),
+                  "实际投影向量与权重乘 V 不符")
+        if arm:
+            check(math.isclose(a["delta_context"], math.dist(row["projected"], a["projected"]),
+                               rel_tol=1e-10, abs_tol=1e-12), "干预变化量与投影向量不符")
+
+
 def analyze(raw):
     site, rows = raw["site"], raw["rows"]
     check(raw["schema"] == 1 and rows, "缺少探针数据或格式不符")
@@ -128,6 +168,9 @@ def analyze(raw):
             check((isinstance(score, list) and len(score) == site["classes"]) if "classes" in site
                   else type(score) in (float, int), "输出类别数与预定任务不符")
         d = bounds(r, site, raw["dtype"])
+        if "intervention_check" in site:
+            check(site["intervention_check"] == "projection-v1", "未知干预规则")
+            audit_projection(r, site, raw["dtype"])
         if "context_atol" in site:
             limit = TOLERANCE[raw["dtype"]]
             check(site["context_atol"][raw["dtype"]] == limit and 0 <= r["context_abs_error"] <= limit,

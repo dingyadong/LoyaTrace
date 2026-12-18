@@ -10,7 +10,7 @@ def redirect(weights, values, key, requested):
     check(bool((mass > 0).all()), "干扰项权重全零，不能按原比例分配")
     after = others / mass * (1 - requested)
     after[:, key] = requested
-    return (after.unsqueeze(1) @ values).squeeze(1), after[:, key]
+    return (after.unsqueeze(1) @ values).squeeze(1), after
 
 
 def run_arm(forward, proj, site, original, weights, values, requested):
@@ -33,5 +33,5 @@ def run_arm(forward, proj, site, original, weights, values, requested):
     finally:
         handle.remove()
     check(len(changes) == 1, "目标投影必须恰好执行一次")
-    return [dict(target=requested, weight=w, delta_context=d, logit=y)
+    return [dict(target=requested, weight=w[site["target"]], distribution=w, delta_context=d, logit=y)
             for w, d, y in zip(actual.tolist(), changes[0].tolist(), logits.tolist())]

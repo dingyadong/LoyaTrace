@@ -17,7 +17,12 @@ def markdown(result, dest):
         links = "[实际公式、定义与逐项材料](packet.json) · [空白审查表](blank.json)"
         if result["review_sha256"]:
             links += " · [所交意见，效力见逐项判定](opinion.json)"
-        out += [links, ""]
+        out += [links, "", "## 每条结论的证据和边界", ""]
+        for i, r in enumerate(rows + result.get("conjectures", []), 1):
+            key = r.get("id", "另列猜想")
+            out.append(f"- [{literal(key)}](claim-{i:03d}.md) · [JSON](claim-{i:03d}.json)")
+        if result.get("research"):
+            out += ["", "因果机制尚不可识别。逐题读数、竞争解释和区分实验见各项报告。", ""]
     out.extend("- " + literal(item["reason"]) for item in result["issues"])
     out += ["", "## 未覆盖、待核实与不可引用", ""]
     for r in rows:
@@ -62,8 +67,16 @@ def markdown(result, dest):
     for r in rows:
         out += ["", f"## {literal(r['id'])}　{literal(r['question'])}", "",
                 f"**{r['verdict']}**　{r['proof']}。实验为{r['execution']}。{r['review']}。", "", literal(r["scope"]), ""]
+        if "model_link" in r:
+            out += ["模型核对　" + literal(r["model_link"]), ""]
         if isinstance(r["quote"], str):
             out += [f"提交第 {r['line']} 行　{literal(r['quote'])}", ""]
+        if "opinion" in r:
+            note = r["opinion"]
+            out += ["审查者（自报）　" + literal(note["reviewer"]), ""]
+            for field, item in note["decisions"].items():
+                out.append(f"- {literal(field)}　{item['decision']}。{literal(item['reason'])}")
+            out.append("")
         if r.get("autofill"):
             fields = {"values": "结构化读数", "prediction": "预测是否获支持"}
             out += ["按记录自动填写了" + "、".join(fields[k] for k in r["autofill"]) + "。请另行核对原句。", ""]
@@ -81,6 +94,8 @@ def markdown(result, dest):
             out += [f"- [{ref}]({root}/{proof['report']})　" +
                     " · ".join(f"[{p.split('/')[-1]}]({root}/{p})" for p in proof["definitions"]),
                     "", "    " + proof["statement"].replace("\n", "\n    "), ""]
+            out += ["展开的运算符和类型实例", "",
+                    "    " + (proof.get("explicit") or "旧记录未提供").replace("\n", "\n    "), ""]
             for path, hits in proof["upstream"].items():
                 out += [f"上游定义位置　[{path.split('/')[-1]}]({root}/{path}) 第 {'、'.join(hits)} 行。", ""]
         for step in r["steps"]:

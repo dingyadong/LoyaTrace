@@ -17,12 +17,20 @@ EQ = r"\s*(?:是|为|有|计|了|[=:]|was|is|of|were)?\s*"
 NEG = (r"(?:尚未|没有|未曾?|并非|而非|不是|不曾?|没)\s*(?:在|用|使用|采用|用到|进行|干预|测试|测过?|覆盖|含|包括|启用|运行|涉及|支持)?"
        r"|\b(?:without|no|(?:(?:did|does|was|were|is|has)\s+)?not)\s*"
        r"(?:(?:using|used?|test(?:ed)?|run|running|measured|cover(?:ed)?)\s+)?(?:(?:on|in|with|a|the)\s+)*")
-NEG_AFTER = r"(?:(?:尚未|未|没有)(?:测试|使用|覆盖)|(?:was |were |is )?not (?:tested|used|covered))"
+NEG_AFTER = r"(?:(?:上\s*)?(?:尚未|未|没有)(?:测试|使用|覆盖|运行)|(?:was |were |is )?not (?:tested|used|covered))"
 DTYPE = r"bf(?:loat)?16|f(?:loat|p)(?:16|32|64)"
 DEVICE = r"cuda|gpu|cpu"
-ALL = r"(?:所有|任意|全部)(?:的)?(?:模型|数据(?:集)?|设备|显卡)|(?:all|any) (?:models|datasets|devices)\b"
+ALL = (r"(?:所有|任意|任何|全部)(?:的)?(?:模型|数据(?:集)?|设备|显卡|精度|参数|种子|输入|分布|训练预算)|"
+       r"\b(?:all|any) (?:models|datasets|devices|inputs|seeds|parameters|distributions|precisions)\b")
 LIMIT = (r"(?:(?:无法|不能|不可|不应|不|未|没有)(?:直接)?(?:推广|扩展|适用|覆盖|代表|测试)(?:到|于|至)?|"
          r"(?:(?:cannot|can't|does not|do not|not)\s+(?:(?:generalize|apply|extend|cover|test)\s+(?:to\s+)?)?))")
+SCOPE = rf"({LIMIT})?\s*(?:{ALL}|普遍适用|必然|总能|完全等价|严格等价|已经证明等价|\balways\b|provably equivalent)"
+
+
+def overreach(text):
+    return any(not hit[1] for hit in re.finditer(SCOPE, normalize("NFKC", text), re.I))
+
+
 BEFORE = r"(?:干预前|原始|基线|before|baseline)"
 AFTER = r"(?:干预后|指定份额后|指定后|after|promote)"
 ARM = rf"(?:{BEFORE}|{AFTER}|清零后|erase)"
@@ -44,9 +52,31 @@ def amount(token):
     return Fraction(token.rstrip("%")) / (100 if token.endswith("%") else 1)
 
 
+CN_DIGITS = "零一二三四五六七八九"
+CN_NUMBER = re.compile(r"[零〇一二两三四五六七八九十百千万亿]+")
+
+
+def counts_in_digits(text):
+    """仅识别计数上下文，保留“清零后”等组名。含糊的“一百二”交人工核对。"""
+    def convert(match):
+        left, right = text[:match.start()].rstrip(), text[match.end():].lstrip()
+        if left.endswith("清") or not (re.match(rf"{UNIT}|层|个头|种精度|{CONNECT}", right, re.I) or
+                                      re.search(rf"(?:{SCORE}|{CONNECT}|从|由|分别|{ARM})\s*$", left, re.I)):
+            return match[0]
+        raw = match[0].replace("两", "二").replace("〇", "零")
+        if len(raw) == 1 and raw in CN_DIGITS:
+            return str(CN_DIGITS.index(raw))
+        parts = re.fullmatch(r"([一二三四五六七八九])?十([一二三四五六七八九])?", raw)
+        if parts:
+            return str(CN_DIGITS.index(parts[1] or "一") * 10 + CN_DIGITS.index(parts[2] or "零"))
+        return match[0]
+
+    return CN_NUMBER.sub(convert, text)
+
+
 class Quote:
     def __init__(self, text):
-        self.rest = normalize("NFKC", text)
+        self.rest = counts_in_digits(normalize("NFKC", text))
         self.checked = []
         self.issues = []
 
@@ -76,9 +106,13 @@ class Quote:
         for hit in self.take(r"(?:模型(?:名称)?(?:为|是|[:=])|model\s*[:=])\s*([\w.-]+[a-z0-9_])"):
             name = conditions["model"]["name"]
             self.compare("模型名称", hit[1], name, hit[1].casefold() == name.casefold())
-        for hit in self.take(rf"({LIMIT})?\s*(?:{ALL})"):
+        for hit in self.take(rf"(?:该)?结论\s*({LIMIT})\s*(?:{ALL})"):
+            self.compare("适用范围", hit[0].strip(), "仅限本轮，不能推广到未测范围", True)
+        for hit in self.take(SCOPE):
             self.compare("适用范围", hit[0].strip(), "仅限本轮，不能推广到未测范围", bool(hit[1]))
 
+        for hit in self.take(r"(\d+)\s*种精度(?:下)?"):
+            self.compare("精度数", hit[1], len(values), int(hit[1]) == len(values))
         markers = []
         pattern = (rf"({NEG})?\s*(?<![a-z0-9])({DEVICE}|{DTYPE})(?![a-z0-9])"
                    rf"(?:\s*({NEG_AFTER}))?")
@@ -97,11 +131,17 @@ class Quote:
                 self.pending(hit[0], "比较对象需要独立的对照记录")
                 continue
             if re.fullmatch(DEVICE, token):
+                if "device" not in conditions:
+                    self.pending(hit[0], "没有设备记录")
+                    continue
                 actual = conditions["device"]
                 used = ("cpu" if token == "cpu" else "cuda") == actual
                 self.compare("设备", reported, actual, used != negative)
             else:
                 dtype = token.replace("bfloat", "bf").replace("float", "fp")
+                if "device" not in conditions:
+                    self.pending(hit[0], "没有精度记录")
+                    continue
                 self.compare("精度", reported, ", ".join(values), (dtype in values) != negative)
                 if not negative:
                     markers.append((hit.start(2), dtype))
@@ -120,7 +160,7 @@ class Quote:
         patterns = (
             ("layer", "干预层", r"(?:第\s*(\d+)\s*层|(?:层号|(?:model\.)?layers?\.?)\s*[=:]?\s*(\d+))"),
             ("head", "注意力头", r"(?:第\s*(\d+)\s*个?\s*(?:注意力)?头|(?:注意力头|头号|头|head)\s*[=:]?\s*(\d+))"),
-            ("target", "目标键", r"(?:第\s*(\d+)\s*个?目标键|(?:(?:目标)?键(?:位置)?|target(?: key)?|key)\s*[=:]?\s*(\d+))"),
+            ("target", "目标键", r"(?:第\s*(\d+)\s*个?目标键|(?:(?:目标)?键(?:位置)?|target(?: key)?|key)\s*[=:为是]?\s*(\d+))"),
             ("query", "查询位置", r"(?:查询(?:位置)?|query(?: position)?)\s*[=:]?\s*(-?\d+)"),
         )
         for key, label, pattern in patterns:
@@ -139,6 +179,9 @@ class Quote:
         for hit in self.take(rf"(?:{subject}\s*(?:{change}|{assign})|指定\s*{subject}{EQ})\s*({VALUE})"):
             if hit[1]:
                 for dtype, row in groups.items():
+                    if "bounds.min_weight" not in row:
+                        self.pending(hit[1], "没有份额记录")
+                        continue
                     lo, hi = row["bounds.min_weight"], row["bounds.max_weight"]
                     v = amount(hit[1])
                     if lo != hi and v is not None and Fraction(str(lo)) <= v <= Fraction(str(hi)):
@@ -153,6 +196,9 @@ class Quote:
     def reading(self, groups, arm, token, rate=False):
         token = "".join(token.split()).replace("零", "0")
         for dtype, row in groups.items():
+            if arm + ".total" not in row:
+                self.pending(token, "没有对应实验组 " + arm)
+                continue
             total = row[arm + ".total"]
             value, _, denominator = token.partition("/")
             if denominator:
@@ -207,6 +253,15 @@ class Quote:
             expected = next(iter(groups.values()))["baseline.total"]
             self.compare("样本数", token, expected, int(token) == expected, metric="baseline.total")
 
+        for hit in self.take(rf"({ARM})\s*没有\s*1\s*道题?\s*答(对|错)"):
+            count = 0 if hit[2] == "对" else next(iter(groups.values()))["baseline.total"]
+            self.reading(groups, arm(hit[1]), str(count))
+        for hit in self.take(rf"({ARM})\s*[,、:]?\s*(?:共|总计)?\s*(?:(\d+)\s*{UNIT}|(?:所有|全部)题目?)\s*"
+                             r"(?:都|均|全)\s*答(对|错)了?"):
+            if hit[2]:
+                total(hit[2])
+            count = next(iter(groups.values()))["baseline.total"] if hit[3] == "对" else 0
+            self.reading(groups, arm(hit[1]), str(count))
         for hit in self.take(rf"({ARM})\s*[,、:]?\s*(?:共|总计)?\s*(\d+)\s*{UNIT}\s*"
                              rf"(?:中|里|当中|,?\s*其中)\s*({SCORE}){EQ}({VALUE})"):
             total(hit[2])
@@ -217,11 +272,11 @@ class Quote:
                 self.reading(groups, arm(hit[1]), hit[4], is_rate(hit[2] or hit[5]))
             else:
                 self.pending(hit[0], "请标明分子对应的指标")
-        for hit in self.take(rf"({ARM})\s*(?:intervention)?\s*[:,]?\s*(\d+)\s+(?:out of|of)\s+"
+        for hit in self.take(rf"({ARM})\s*(?:(?:the\s+)?intervention)?\s*[:,]?\s*(\d+)\s+(?:out of|of)\s+"
                              r"(\d+)(?:\s+questions)?\s+(?:were\s+)?correct\b"):
             total(hit[3])
             self.reading(groups, arm(hit[1]), hit[2])
-        for hit in self.take(rf"(?:共计|共|本次|总计|这|一共|跑了)\s*(\d+)\s*{UNIT}|"
+        for hit in self.take(rf"(?:共计|共测试|共|本次|总计|这|一共|跑了)\s*(\d+)\s*{UNIT}|"
                              r"(?<![\d./])(\d+)\s*(?:samples|questions|examples)\b"):
             total(hit[1] or hit[2])
 
@@ -238,17 +293,22 @@ class Quote:
 
         for hit in self.take(rf"({SCORE}){EQ}({VALUE})\s+before and after\b"):
             pair(hit[2], hit[2], hit[1])
-        for hit in self.take(rf"({SCORE})\s*(?:({TREND})|changed?|went|变化)?\s*(?:从|由|为|from)?\s*"
+        for hit in self.take(rf"({SCORE})\s*(?:都|均)?\s*(?:({TREND})|changed?|went|变化)?\s*(?:从|由|为|from)?\s*"
                              rf"({VALUE})\s*{UNIT}?\s*({CONNECT})\s*({VALUE})"):
             pair(hit[3], hit[5], hit[1])
             trend = hit[2] or re.sub(r"(?:了)?(?:到|至|为)$", "", hit[4])
             if re.fullmatch(TREND, trend, re.I):
                 self.direction(groups, trend)
-        for hit in self.take(rf"({ARM})\s*(?:结果)?\s*[:,、]?\s*,?\s*(?:的)?\s*({SCORE})?{EQ}({VALUE})"):
+        for hit in self.take(rf"({ARM})\s*(?:结果)?\s*[:,、]?\s*,?\s*(?:的)?\s*({SCORE})?(?:也)?{EQ}({VALUE})"):
             self.reading(groups, arm(hit[1]), hit[3], is_rate(hit[2]))
         for hit in self.take(rf"({VALUE})\s*(?:correct(?: answers?)?)\s+({ARM})\b"):
             self.reading(groups, arm(hit[2]), hit[1])
-        for hit in self.take(rf"{SCORE}\s*(?:均|都)?\s*(未|没有|不|did not|not)?\s*({TREND})"):
+        for hit in self.take(rf"答对数\s*(增加|减少|上升|下降|提高|降低)了?\s*(\d+)\s*{UNIT}"):
+            delta = int(hit[2]) * (1 if hit[1] in ("增加", "上升", "提高") else -1)
+            for dtype, row in groups.items():
+                actual = row["promote.correct"] - row["baseline.correct"]
+                self.compare(dtype + " 答对数变化量", delta, actual, delta == actual, metric="direction")
+        for hit in self.take(rf"{SCORE}\s*(?:均|都)?\s*(未|没有|不|did not|not)?\s*({TREND})了?"):
             self.direction(groups, hit[2], bool(hit[1]))
 
         # 快捷写法只在独立读数中生效。带别的变量名的范围绝不套用答对数。
@@ -261,9 +321,9 @@ class Quote:
             part = part.strip(" :.")
             if not part:
                 continue
-            if re.search(r"\d|[零一二三四五六七八九十百]+\s*(?:道|题|层|个头|条|%)", part):
+            if re.search(r"\d|[零〇一二两三四五六七八九十百千万亿]+\s*(?:道|题|层|个头|条|%)|答[对错](?:了|数)?[零〇一二两三四五六七八九十百千万亿]", part):
                 self.pending(part, "无法确定读数对应的指标或组别，请标明对象和单位")
-            elif re.fullmatch(r"(?:(?:本轮|本次|样本|的|在|使用|指定份额前后|指定份额后|答对数在|"
+            elif re.fullmatch(r"(?:(?:本轮|本次|样本|的|在|使用|干预位于|指定份额前后|指定份额后|答对数在|"
                               r"采用|精度|上|中|后|将|把|干预|以|和|而|其中|个|道|题|仅|为|"
                               r"on|the|a|in|with|using|and|respectively|after intervention|\s)+)", part, re.I):
                 continue

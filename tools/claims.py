@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import review
+from tools import review, research_report
 from tools.claim_evidence import BAD_RECORD, issue, problem, proofs, replay
 from tools.claim_judge import compare, judge, paragraphs
 from tools.claim_report import markdown
@@ -33,6 +33,7 @@ def adjudicate(row, material, fields, note):
     except (Rejected, KeyError, TypeError) as exc:
         row["issues"].append(issue(f"意见无效，材料或逐项理由不符。{exc}"))
         return
+    row["opinion"] = note
     row["review"] = "独立意见一致" if agreed else "独立意见不一致"
     for k, item in note["decisions"].items():
         if item["decision"] != "一致":
@@ -57,7 +58,33 @@ def checked_review(blob, trusted, issues):
         return {}
 
 
-def evaluate(spec, sub, blob=None, trusted=None, *, receipt_sha256=None):
+def model_binding(claim, spec, linked, execution):
+    """只有事前绑定同一契约且完整覆盖的性质反例，才可限定在受影响的结论。"""
+    pin = claim.get("model_contract_sha256")
+    if claim["kind"] == "math" or not (pin or linked):
+        return None, []
+    if linked is None:
+        return "缺少事前指定的模型核对报告", [issue("须提供已登记契约对应的 --model-report", 2)]
+    ids = {d["claim"] for d in linked["requires"]}
+    bound = {c["id"] for c in spec["claims"] if c.get("model_contract_sha256") == pin}
+    if pin:
+        if execution["timing"] != "预定判据" or pin != linked["contract"]:
+            return "契约不符", [issue("模型契约未在本轮实验前登记，或摘要不一致")]
+        if claim["id"] not in ids or not ids <= bound:
+            return "依赖不完整", [issue("性质依赖与事前绑定此契约的结论编号不符")]
+        if spec["experiment"]["dtypes"] != [linked["scope"]["dtype"]]:
+            return "精度范围不符", [issue("模型核对只覆盖一种精度，请按登记精度分别实验", 2)]
+    if linked["level"] == "有限测试暂未发现差异":
+        return ("本项登记性质在有限样本上未发现违反" if pin else "补充模型报告，未事前绑定单项性质"), []
+    if (pin and linked["counterexamples"] and not linked["changes"] and not linked["gaps"]
+            and all(c.get("claim") in ids and c["node"].startswith("property/") for c in linked["counterexamples"])):
+        if claim["id"] not in linked["blocked_claims"]:
+            return "本项登记性质在有限样本上未发现违反，其他项有反例，整体核对未通过", []
+        return "本项有反例", [issue("本项所需模型性质存在反例")]
+    return linked["level"], [issue("关联模型核对未通过，" + linked["level"] + "。详见分项对照和反例。")]
+
+
+def evaluate(spec, sub, blob=None, trusted=None, *, receipt_sha256=None, model=None):
     review.identity(sub)  # 拒绝非有限 JSON 数字。
     require(isinstance(sub, dict) and isinstance(sub.get("text"), str) and isinstance(sub.get("answers"), list),
             "须提供完整正文 text 和逐条回答 answers")
@@ -134,18 +161,27 @@ def evaluate(spec, sub, blob=None, trusted=None, *, receipt_sha256=None):
     material_execution = execution and {k: v for k, v in execution.items() if k not in ("receipt_trust", "issues")}
     context = dict(original=q, spec=spec, submission=sub, proofs=records, proof_errors=errors,
                    execution=material_execution, unbound=extras)
+    research = research_report.bridge_evidence(execution, result)
+    linked = research_report.model_report(*model, execution) if model else None
+    if linked:
+        context["model"] = linked
     packet = dict(context=context, claims={})
     blank = dict(claims={})
     rows = []
     for c in spec["claims"]:
         key = c["id"]
+        binding, problems = model_binding(c, spec, linked, execution)
         try:
-            row = judge(c, by_id.get(key, []), lines, records, errors, execution, result, common, model_issues)
+            row = judge(c, by_id.get(key, []), lines, records, errors, execution, result, common, model_issues + problems)
         except (TypeError, KeyError, ValueError, AttributeError) as exc:
             row = dict(id=key, question=c["question"], kind=c["kind"], scope=c["scope"], quote=None, line=None,
                        coverage="提交格式错误", issues=[issue(f"回答字段无效 {exc}")], formulas={}, steps=[],
                        proof="待核实", execution="待核实", metrics={}, prediction="待核实", generated=[])
+        if binding:
+            row["model_link"] = binding
         checked = {k: v for k, v in row.items() if k != "issues"}
+        row["inferences"], restrictions = research_report.guard(c, row)
+        row["issues"].extend(issue(why, 2) for why in restrictions)
         evidence_issues = row["issues"].copy()
         packet["claims"][key] = checked
         material = dict(context=context, claim=checked)
@@ -182,20 +218,21 @@ def evaluate(spec, sub, blob=None, trusted=None, *, receipt_sha256=None):
         skipped.append("纯数学报告，模型检查不适用。")
     if any(r["review"] == "待独立复核" for r in rows):
         skipped.append("尚有中文题意、文字推导或原句未经独立确认。")
-    summary = dict(exit=code, spec_sha256=version, original=q, claims=rows, issues=issues, unbound=extras,
+    summary = dict(exit=code, research=research, model=linked, spec_sha256=version, original=q, claims=rows, issues=issues, unbound=extras,
                    conjectures=sub.get("conjectures", []), execution=execution, skipped=skipped,
                    review_sha256=sha(blob) if blob is not None else None, trusted_sha256=trusted)
     return summary, packet, blank
 
 
-def report(dest, spec, sub, blob=None, trusted=None, *, pending_exit=2, receipt_sha256=None):
+def report(dest, spec, sub, blob=None, trusted=None, *, pending_exit=2, receipt_sha256=None, model=None):
     dest.mkdir(parents=True)
     write_json(dest / "spec.json", spec)
     write_json(dest / "submission.json", sub)
     if blob is not None:
         (dest / "opinion.json").write_bytes(blob)
     try:
-        summary, packet, blank = evaluate(spec, sub, blob, trusted, receipt_sha256=receipt_sha256)
+        summary, packet, blank = evaluate(spec, sub, blob, trusted, receipt_sha256=receipt_sha256, model=model)
+        research_report.reports(dest, summary)
         write_json(dest / "packet.json", packet)
         write_json(dest / "blank.json", blank)
     except BAD_RECORD as exc:

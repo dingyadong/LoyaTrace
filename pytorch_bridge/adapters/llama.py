@@ -9,7 +9,7 @@ from transformers.models.llama.modeling_llama import (LlamaConfig, LlamaForCausa
                                                        apply_rotary_pos_emb, repeat_kv)
 
 from verify import load
-from ..diagnose import check
+from ..diagnose import check, LLAMA_TRANSFORMERS
 from ..probe import DTYPES, digest, probe
 
 QUESTION = "pytorch_bridge/adapters/llama.json"
@@ -36,8 +36,8 @@ def samples(plan):
 
 
 def configure(plan):
-    check(plan["environment"]["packages"]["transformers"] == "4.57.3",
-          "此适配器按 transformers 4.57.3 的 eager 注意力实现核对，请用 deps --install 安装测试版本")
+    check(plan["environment"]["packages"]["transformers"] in LLAMA_TRANSFORMERS,
+          f"此适配器核对过的 transformers 版本为 {LLAMA_TRANSFORMERS}，请用 deps --install 安装测试版本")
     config = load(sources(plan)[2])
     check(config["model_type"] == "llama" and not config.get("rope_interleaved"),
           "仅支持 Llama 的非交错旋转位置编码")

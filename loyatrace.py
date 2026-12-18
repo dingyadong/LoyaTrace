@@ -20,6 +20,7 @@ def cli():
         return sub.add_parser(name, help=text, description=text)
 
     init = command("init", "创建登记表和可选示例")
+    init.add_argument("--lean", help="首次初始化选择已安装的 Lean 版本")
     init.add_argument("--demo", action="store_true")
     init.add_argument("--config", type=Path, help="另存一份可编辑的 JSON 或 YAML 实验配置")
     command("doctor", "查看解释器、Lean 版本和可用设备")
@@ -82,6 +83,8 @@ def cli():
     review.add_argument("--quote")
     review.add_argument("--answers", type=Path, help="按编号填写的多条原句和推导，配合 --from-run")
     review.add_argument("--receipt-sha256", help="由独立渠道取得的实验 SHA256SUMS 指纹")
+    review.add_argument("--model-report", type=Path, help="与执行收据一致的模型核对目录")
+    review.add_argument("--model-sha256", help="独立取得的模型核对 manifest.json 摘要")
     review.add_argument("--opinion", type=Path)
     review.add_argument("--trusted-sha256")
     command("hash", "计算指定文件的 SHA256，审查者应独立传递指纹").add_argument("file", type=Path)
@@ -100,8 +103,66 @@ def cli():
     offline = command("recheck-offline", "用可信离线包中的 Lean 重验无外部依赖的课题，会执行归档代码")
     offline.add_argument("file", type=Path)
     offline.add_argument("--trusted-sha256", required=True, help="独立取得的整个 ZIP 的 SHA256")
+    model = command("model", "运行可信本地模型工厂，固定或核对计算图与训练语义")
+    model.add_argument("factory", type=Path, help="本地可信 Python 文件，会运行 build()")
+    model.add_argument("source", nargs="?", type=Path, help="model inspect/verify 工厂.py 或 model replay 报告目录")
+    mode = model.add_mutually_exclusive_group()
+    mode.add_argument("--lock", type=Path, help="新建契约，不覆盖旧文件")
+    mode.add_argument("--against", type=Path, help="独立核对过的契约文件")
+    model.add_argument("--sha256")
+    model.add_argument("--spec", type=Path, help="通用模型的独立数学规范，复核时自动执行 Lean")
+    model.add_argument("--attention", type=Path, help="解码器逐层权重函数与缩放规范")
+    model.add_argument("--requires", type=Path, help="结论所需的矩阵性质清单")
+    model.add_argument("--threads", type=worker_count, default=1)
+    model.add_argument("--lean", action="store_true")
+    model.add_argument("--bridge", type=Path)
+    model.add_argument("--receipt-sha256")
+    controls = command("controls", "运行合成 V 缩放、梯度范数匹配与交叉对照，按种子重复")
+    controls.add_argument("plan", type=Path, help="计划 JSON 或 replay")
+    controls.add_argument("folder", nargs="?", type=Path)
+    controls.add_argument("--sha256")
+    challenge = command("challenge", "检查因果图、候选解释和可区分的干预")
+    challenge.add_argument("plan", type=Path)
     args = p.parse_args()
     k = args.action
+    if k == "model":
+        action = str(args.factory) if args.source else None
+        args.inspection, args.once = action == "inspect", action == "verify"
+        if action == "replay":
+            if not args.sha256 or any((args.lock, args.against, args.bridge, args.receipt_sha256,
+                                      args.lean, args.attention, args.spec, args.requires, args.threads != 1)):
+                p.error("model replay 报告目录 只接收 --sha256 清单摘要")
+            from tools.model_replay import replay
+            return replay(args.source, args.sha256)
+        if args.source:
+            if action not in ("inspect", "verify") or args.lock or args.against:
+                p.error("请选择 model inspect 工厂.py 或 model verify 工厂.py，固定与复核仍用 model 工厂.py")
+            args.factory = args.source
+        elif not (args.lock or args.against):
+            p.error("请用 model inspect、verify、replay 或给出 --lock / --against")
+        if args.inspection and (args.lean or args.bridge):
+            p.error("inspect 只盘点结构，证明或实验关联请用 verify")
+        if args.spec and args.attention or args.against and (args.spec or args.attention or args.requires):
+            p.error("独立数学规范和解码器规范不能混用，复核时只读取已固定的规范及依赖")
+        if bool(args.against) != bool(args.sha256) or args.lock and (args.lean or args.bridge):
+            p.error("核对时须同时给出 --against 和 --sha256，固定时不运行证明或关联合约")
+        if args.receipt_sha256 and not args.bridge:
+            p.error("外部收据须配合 --bridge")
+        from tools.model_audit import run
+        return run(args)
+    if k == "controls":
+        if str(args.plan) == "replay":
+            if not (args.folder and args.sha256):
+                p.error("controls replay 需要存档目录及 --sha256 独立指纹")
+            from tools.controls import replay
+            return replay(args.folder, args.sha256)
+        if args.folder or args.sha256:
+            p.error("运行对照时只接收计划文件")
+        from tools.controls import run
+        return run(args.plan)
+    if k == "challenge":
+        from tools.causal import run
+        return run(args.plan)
     if k == "deps":
         if args.install:
             if not find_spec("torch"):
@@ -128,7 +189,7 @@ def cli():
     elif k == "init":
         if args.config and (args.config.exists() or args.config.suffix not in (".json", ".yaml", ".yml")):
             p.error("配置文件已存在或格式不支持")
-        code = launch("init.py", *(["--demo"] if args.demo else []))
+        code = launch("init.py", *(["--demo"] if args.demo else []), *(["--lean", args.lean] if args.lean else []))
         if not code and args.config:
             name = "demo.json" if args.config.suffix == ".json" else "demo.yaml"
             with args.config.open("xb") as f:
@@ -174,11 +235,14 @@ def cli():
         return compare(args.original.resolve(), args.repeat.resolve())
     elif k == "review":
         from tools.quick_review import from_run, submit
+        if bool(args.model_report) != bool(args.model_sha256) or args.register and args.model_report:
+            p.error("引用模型须同时给出 --model-report 和 --model-sha256，登记时不接收")
+        model = (args.model_report, args.model_sha256) if args.model_report else None
         if args.from_run:
             if args.opinion or args.trusted_sha256 or args.submission or args.register:
                 p.error("从运行记录生成材料后，再用 --packet 核对意见")
             return from_run(args.from_run.resolve(), args.before, args.after, args.quote,
-                            answers=args.answers, receipt=args.receipt_sha256)
+                            answers=args.answers, receipt=args.receipt_sha256, model=model)
         if args.before is not None or args.after is not None or args.quote is not None or args.answers:
             p.error("原句和读数只能用于 --from-run")
         if bool(args.opinion) != bool(args.trusted_sha256):
@@ -187,7 +251,7 @@ def cli():
             if args.submission or args.register:
                 p.error("--packet 只读取指定审查目录")
             return submit(load(args.packet / "spec.json"), load(args.packet / "submission.json"),
-                          args.opinion, args.trusted_sha256, receipt=args.receipt_sha256)
+                          args.opinion, args.trusted_sha256, receipt=args.receipt_sha256, model=model)
         if args.register and not args.submission and not args.opinion and not args.receipt_sha256:
             from tools.claim_spec import registered
             from tools.review import identity
@@ -196,7 +260,7 @@ def cli():
             print("清单已固定，题意仍需审查", identity(spec))
         elif args.submission and not args.register:
             return submit(load(args.spec), load(args.submission), args.opinion, args.trusted_sha256,
-                          receipt=args.receipt_sha256)
+                          receipt=args.receipt_sha256, model=model)
         else:
             p.error("指定 --spec 后请选择 --register 或 --submission")
     elif k == "hash":
@@ -220,6 +284,7 @@ def cli():
 
 
 def llama_dependencies():
+    from pytorch_bridge.diagnose import LLAMA_TRANSFORMERS
     exact = True
     for line in (ROOT / "requirements-llama.txt").read_text(encoding="utf8").splitlines():
         if not line or line.startswith("#"):
@@ -229,8 +294,9 @@ def llama_dependencies():
             actual = version(pkg)
         except PackageNotFoundError:
             actual = "未安装"
-        print(pkg, actual, "测试版本", expected)
-        exact = exact and expected == actual
+        allowed = LLAMA_TRANSFORMERS if pkg == "transformers" else (expected,)
+        print(pkg, actual, "测试版本", " / ".join(allowed))
+        exact = exact and actual in allowed
     if not exact:
         print("可用 deps --install 安装测试版本。Llama 推理严格检查 transformers，历史复算不需要这些依赖。")
     return exact

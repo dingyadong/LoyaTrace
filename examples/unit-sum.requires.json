@@ -1,0 +1,3 @@
+[
+  {"claim": "将注意力输出解释为历史向量的凸组合", "site": "tril", "properties": ["unit_sum", "nonnegative", "causal"]}
+]

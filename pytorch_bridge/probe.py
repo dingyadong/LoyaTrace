@@ -17,6 +17,40 @@ def digest(tensors):
     return h.hexdigest()
 
 
+def observed_arm(forward, proj, site, context, ws, values, requested):
+    """从投影模块和模型输出独立取样，不用执行干预的函数自报替换成功。"""
+    received, outputs = [], []
+    head, heads, query, target = (site[k] for k in ("head", "heads", "query", "target"))
+
+    def observe(module, args, output):
+        received.append(args[0].clone())
+
+    def measure():
+        out = forward()
+        outputs.append(out.clone())
+        return out
+
+    handle = proj.register_forward_hook(observe)
+    try:
+        results = run_arm(measure, proj, site, context.clone(), ws.clone(), values.clone(), requested)
+    finally:
+        handle.remove()
+    check(len(received) == len(outputs) == 1 and len(results) == len(ws), "干预次数或样本数不符")
+    # 独立计算期望分布和投影输入，整张量核对其他查询与头未被修改。
+    other = torch.arange(ws.size(-1), device=ws.device) != target
+    masked = torch.where(other, ws, 0.)
+    expected = torch.where(other, masked / masked.sum(-1, keepdim=True) * (1 - requested), requested)
+    reference = context.clone()
+    reference.unflatten(-1, (heads, -1))[:, query, head] = torch.bmm(expected[:, None], values)[:, 0]
+    check(torch.equal(received[0], reference), "干预实际投影输入与预定替换不符")
+    selected = received[0].unflatten(-1, (heads, -1))[:, query, head]
+    for i, arm in enumerate(results):
+        check(arm["logit"] == outputs[0][i].tolist() and arm["distribution"] == expected[i].tolist(),
+              "干预报告的模型输出或权重与实测不符")
+        arm["projected"] = selected[i].tolist()
+    return results
+
+
 @torch.inference_mode()
 def probe(model, batches, site, dtype, *, logits=lambda out: out[0],
           attention=lambda out: (out[1], out[2]), extra=None, extract=None):
@@ -88,9 +122,11 @@ def probe(model, batches, site, dtype, *, logits=lambda out: out[0],
         for j, key in enumerate(names):
             keep = ~ss[j].isneginf()
             check((ws[j, ~keep] == 0).all().item(), "遮蔽位置权重非零")
-            row = dict(id=key, label=labels[j].item(), logit=baseline[j].tolist(), context_abs_error=errors[j].item(),
+            row = dict(id=key, length=length, label=labels[j].item(), logit=baseline[j].tolist(), context_abs_error=errors[j].item(),
                        visible=keep.nonzero().flatten().tolist(), scores=ss[j, keep].tolist(),
                        weights=ws[j, keep].tolist(), query_vector=q[j, head, query].tolist(),
+                       values=v[j, head, keep].tolist(),
+                       projected=context.unflatten(-1, (heads, -1))[j, query, head].tolist(),
                        keys=k[j, head, keep].tolist(), residual=residual[j, query].tolist(),
                        attention=component[j, query].tolist())
             if site.get("task") == "next_token":
@@ -99,7 +135,7 @@ def probe(model, batches, site, dtype, *, logits=lambda out: out[0],
             base_rows.append(row)
         check(torch.equal(forward(), baseline), "移除探针后基线无法精确复现")
         for arm, requested in (("promote", site["required"]), ("erase", 0.0)):
-            results = run_arm(forward, proj, site, context, ws, v[:, head], requested)
+            results = observed_arm(forward, proj, site, context, ws, v[:, head], requested)
             check(len(results) == size, "干预样本缺失")
             for row, result in zip(base_rows, results):
                 row[arm] = result

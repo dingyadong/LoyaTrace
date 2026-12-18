@@ -1,0 +1,7 @@
+{
+  "question": "使用 SmolLM2-135M 的标准因果架构，仅将第 15 号层改成逐点 Sigmoid 并把缩放改成 3/16，实际逐层权重与输出是否符合该定义？",
+  "default": "standard",
+  "layers": {
+    "15": {"normalizer": "sigmoid", "scale": 0.1875}
+  }
+}

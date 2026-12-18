@@ -134,13 +134,28 @@ if find_spec("torch") and find_spec("numpy"):
             return result
 
         def test_T02_joint_trace(self):
-            result = self.check(0, note=self.note)
+            result, md, dest = review(self.root, self.sub, 0, self.note)
+            self.assertIn("TEST ONLY", md)
+            self.assertIn("禁止作为研究证据", md)
+            self.assertIn("禁止作为研究证据", (dest / "claim-003.md").read_text(encoding="utf8"))
+            self.assertIn("TEST ONLY", result["claims"][2]["opinion"]["reviewer"])
             self.assertTrue(all(row["citable"] for row in result["claims"]))
             joint = result["claims"][2]
             self.assertEqual(joint["formulas"][GOAL]["receipt_sha256"],
                              result["execution"]["proofs"]["Demo"]["receipt_sha256"])
             self.assertEqual(joint["metrics"]["fp32"]["promote.correct"]["recomputed"], 0)
             self.assertEqual(result["execution"]["timing"], "预定判据")
+
+        def test_mechanism_not_authorized_by_agreement_on_counts(self):
+            self.sub["answers"][1]["steps"][0]["argument"] = "唯一原因是减少特征干扰"
+            note = opinion_fixture(self.root, self.sub)
+            result, _, folder = review(self.root, self.sub, 4, note)
+            self.assertFalse(result["claims"][1]["citable"])
+            self.assertEqual(result["claims"][1]["review"], "独立意见一致")
+            self.assertTrue(result["claims"][0]["citable"])
+            self.assertTrue(any("因果机制尚不可识别" in v["reason"] for v in result["claims"][1]["issues"]))
+            self.assertEqual(len(load(folder / "claim-002.json")["sections"]), 14)
+            self.assertTrue(result["research"]["competition"]["witness"])
 
         def test_T03_unanswered_unbound_and_missing_step(self):
             self.sub["answers"].pop()

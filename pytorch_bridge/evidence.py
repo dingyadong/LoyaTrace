@@ -73,7 +73,7 @@ def inspect_rows(raw, plan, dtype, expected=None):
         check([r["input_ids"] for r in raw["rows"]] == plan["tokens"], "输入词元序列不符")
     for row in raw["rows"]:
         check(len(row["residual"]) == len(row["attention"]) > 0, "残差或注意力分量缺失")
-    if plan.get("schema") == 2:
+    if plan.get("schema") in (2, 3):
         check(raw["device"] == plan["environment"]["device"], "执行设备不符")
         check(set(expected) == {"state_sha256", "inputs_sha256"}, "独立张量指纹不全")
         for key, value in expected.items():
@@ -92,7 +92,7 @@ def check_groups(folder, plan, expected=None):
     results = {}
     log = (folder / "model.log").read_text(encoding="utf-8").splitlines()
     env = plan["environment"]
-    header = (f"environment {digest(env)}" if plan.get("schema") == 2 else
+    header = (f"environment {digest(env)}" if plan.get("schema") in (2, 3) else
               f"CPU {env['python']} {env['torch']} threads {env['threads']}")
     check(len(log) == 1 + len(dtypes) and log[0] == header,
           "模型日志的运行环境或精度组数不符")

@@ -341,6 +341,55 @@ def Goal.main : Prop :=
                   "(match b with | true => true | false => false) = b\n")
         self.cli("check", self.name, contains="1 条命题")
 
+    def test_nested_match_and_where(self):
+        self.case("theorem Answer.main : Goal.main := by intro n; exact aux n\nwhere\n"
+                  "  aux : ∀ n : Nat, n = n\n    | 0 => rfl\n    | _+1 => rfl\n",
+                  "import Framework\ndef Goal.main : Prop := ∀ n : Nat, n = n\n")
+        self.cli("check", self.name, contains="1 条命题")
+
+    def test_answer_match(self):
+        self.case("theorem Answer.main : Goal.main := fun b => match b with | true => rfl | false => rfl\n",
+                  "import Framework\ndef Goal.main : Prop := ∀ b : Bool, b = b\n")
+        self.cli("check", self.name, contains="1 条命题")
+
+    def test_explicit_matcher_name(self):
+        self.case(GOOD + "theorem Answer.main.match_1_1 : Goal.main := Answer.main\n")
+        self.reject("coverage mismatch")
+
+    def test_linter_is_logged(self):
+        self.case("theorem Answer.main : Goal.main := by simp [Goal.main, Nat.add_zero]\n")
+        self.cli("check", self.name)
+        log = next((OUT / "runs/check" / self.name).glob("*/check.log")).read_text(encoding="utf8")
+        self.assertIn("unused", log)
+        self.assertIn("--stdin --run Audit.lean", log)
+
+    def test_explicit_operator_instances(self):
+        self.case("theorem Answer.main : Goal.main := by constructor <;> rfl\n",
+                  "import Framework\nlocal instance fakePlus : Add Nat := ⟨fun _ _ => 7⟩\n"
+                  "local instance fakeDiv : Div Nat := ⟨fun _ _ => 9⟩\n"
+                  "def Goal.main : Prop := (1 : Nat) + 2 = 7 ∧ (6 : Nat) / 2 = 9\n")
+        self.cli("check", self.name)
+        report = next((OUT / "runs/check" / self.name).glob("*/报告.md")).read_text(encoding="utf8")
+        for name in ("fakePlus", "fakeDiv", "HAdd.hAdd", "HDiv.hDiv"):
+            self.assertIn(name, report)
+
+    def test_large_goal(self):
+        expr = " + ".join(["(1 : Nat)"] * 82)
+        self.case("theorem Answer.main : Goal.main := by rfl\n",
+                  "import Framework\ndef Goal.main : Prop := " + expr + " = " + expr + "\n")
+        self.cli("check", self.name)
+        rec = json.loads(next((OUT / "runs/check" / self.name).glob("*/result.json")).read_bytes())
+        g = rec["audit"]["goals"][0]
+        self.assertNotIn("⋯", g["statement"] + g["explicit"])
+        self.assertEqual(g["explicit"].count("HAdd.hAdd"), 162)
+
+    @unittest.skipUnless(sys.platform.startswith(("linux", "win32")), "须有编译进程限制")
+    def test_compiler_no_children(self):
+        # 只请求执行无副作用的版本查询，不启动任何后台脚本。
+        self.case('#eval do\n  let _ ← IO.Process.output {cmd := "lean", args := #["--version"]}\n'
+                  '  pure ()\n' + GOOD)
+        self.reject("Lean 退出码")
+
     def test_goal_in_proof(self):
         self.case(GOOD + "def Goal.extra : Prop := False\n")
         self.reject("Goal belongs in Spec")

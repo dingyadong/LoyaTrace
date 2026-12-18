@@ -64,7 +64,10 @@ def proof_check(c, records, errors):
                 other, lemma = witness.split(".Goal.")
                 if other not in records or "∃" not in records[other]["statements"][lemma]:
                     problems.append(issue(f"{witness} 缺少所需的存在实例", 2))
-        goals[ref] = dict(statement=statement, pin=record["pin"], report=record["report"],
+        explicit = record.get("explicit", {}).get(goal)
+        if not explicit:
+            problems.append(issue(f"{ref} 旧证明缺少完整运算实例，需重新运行证明检查", 2))
+        goals[ref] = dict(statement=statement, explicit=explicit, pin=record["pin"], report=record["report"],
                           receipt_sha256=record["receipt_sha256"], witness=witness,
                           definitions=list(record["definitions"]), upstream=record["upstream"])
     return goals, problems
@@ -145,12 +148,14 @@ def replay(spec, ref, receipt_sha256=None):
         problems.append(issue("只核对了存档内部一致性，引用前需用 --receipt-sha256 提供独立取得的实验收据指纹", 2))
     state.update(status="存档显示执行成功，已复算旧记录", plan_sha256=result["plan_sha256"], recomputed=True,
                  conditions=experiment(plan), proofs=result["proofs"], proof_copies=bool(plan.get("proof_copies")))
+    if plan.get("schema") != 3:
+        problems.append(issue("旧记录缺少独立的投影干预见证，需重新运行后判断干预结论", 2))
     if ref.get("plan_sha256") != result["plan_sha256"]:
         problems.append(issue("所引计划版本与实际执行计划不符"))
     if identity(experiment(plan)) != identity(spec["experiment"]):
         problems.append(issue("样本、模型或适用条件与原题清单不符"))
     state["question"] = plan["question"]
-    if plan.get("schema") == 2 and plan.get("claims_sha256") == identity(spec) and plan.get("claims_spec") == spec:
+    if plan.get("schema") in (2, 3) and plan.get("claims_sha256") == identity(spec) and plan.get("claims_spec") == spec:
         state["timing"] = "预定判据"
     else:
         state["timing"] = "事后观察"

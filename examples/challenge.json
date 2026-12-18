@@ -1,0 +1,132 @@
+{
+  "question": "限制 V 后，答对数从 8/10 增到 9/10，能否据此认定唯一原因是减少特征干扰？",
+  "assumptions": [
+    "此为构造的反例输入。两组读数按同一批样本的顺序排列。"
+  ],
+  "design": {
+    "baseline": {
+      "seeds": [
+        19
+      ],
+      "budget": 100,
+      "model": "V-demo",
+      "parameters": "除 V 限制外配置一致",
+      "distribution": "固定十题",
+      "controls": {
+        "order": "same",
+        "optimizer": "SGD"
+      }
+    },
+    "promote": {
+      "seeds": [
+        19
+      ],
+      "budget": 100,
+      "model": "V-demo",
+      "parameters": "除 V 限制外配置一致",
+      "distribution": "固定十题",
+      "controls": {
+        "order": "same",
+        "optimizer": "SGD"
+      }
+    }
+  },
+  "arms": {
+    "baseline": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0
+    ],
+    "promote": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0
+    ]
+  },
+  "interventions": [],
+  "graph": {
+    "treatment": "T",
+    "outcome": "Y",
+    "edges": [
+      [
+        "seed",
+        "T"
+      ],
+      [
+        "seed",
+        "Y"
+      ],
+      [
+        "T",
+        "M"
+      ],
+      [
+        "M",
+        "Y"
+      ]
+    ],
+    "observed": [
+      "T",
+      "Y",
+      "seed"
+    ],
+    "adjust": [
+      "seed"
+    ]
+  },
+  "cells": [
+    {
+      "stratum": {
+        "seed": 19
+      },
+      "treated": 0,
+      "success": 8,
+      "total": 10
+    },
+    {
+      "stratum": {
+        "seed": 19
+      },
+      "treated": 1,
+      "success": 9,
+      "total": 10
+    }
+  ],
+  "claims": [
+    {
+      "id": "exclusive",
+      "kind": "mechanism",
+      "text": "提高的唯一原因是减少特征干扰。",
+      "scope": {
+        "seeds": [
+          19
+        ],
+        "budget": 100,
+        "model": "V-demo",
+        "parameters": "除 V 限制外配置一致",
+        "distribution": "固定十题",
+        "controls": {
+          "order": "same",
+          "optimizer": "SGD"
+        },
+        "n": 10
+      },
+      "direction": "increase",
+      "exclusive": "interference"
+    }
+  ]
+}

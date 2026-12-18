@@ -83,7 +83,18 @@ private def named (env : Environment) (mod : ModuleData) (index : Server.Ilean)
     unless ns.isPrefixOf n do return none
     if n.getPrefix == ns then return some c.name
     let ref := Lsp.RefIdent.const index.module.toString c.name.toString
-    let explicit := (index.references.get? ref).any (·.definition?.isSome)
+    let location := (index.references.get? ref).bind (·.definition?)
+    -- where 的声明位置属于外层声明。match 合成的辅助项没有独立定义位置。
+    -- 两类声明仍全部重放、追溯公理。用户另写同名定理有独立位置，仍须计入。
+    let owner := c.name.getPrefix
+    let hasOwner := mod.constants.any (·.name == owner)
+    let nested := (location.bind (·.parentDecl?)) == some owner.toString
+    let matcher := match c.name with
+      | .str _ s => location.isNone && s.startsWith "match_" &&
+        ((s.drop 6).toString.splitOn "_").all (·.toNat?.isSome)
+      | _ => false
+    if hasOwner && (nested || matcher) then return none
+    let explicit := location.isSome
     if explicit || (ns == `Answer && !n.isInternal) then
       let sort ← checkedExpr (Kernel.check env {} c.type)
       if ← isPropSort env sort then return some c.name
@@ -102,14 +113,18 @@ private def scopeParens (term : Syntax) : Syntax :=
     else parent
 
 /-- 从已重验的定义打印命题，不使用课题自行登记的简写或中文说明。 -/
-private def statement (env : Environment) (value : Expr) : IO String := do
+private def statement (env : Environment) (value : Expr) (expanded := false) : IO String := do
   let opts := ({} : Options).setBool `pp.funBinderTypes true
   let opts := (opts.setBool `pp.numericTypes true).setBool `pp.natLit false
+  let opts := ((opts.setBool `pp.deepTerms true).setBool `pp.proofs true).set `pp.maxSteps (1000000 : Nat)
+  let opts := opts.setBool `pp.all expanded
   let render : MetaM Format := PrettyPrinter.ppUsing value fun e => do
     return ⟨scopeParens (← PrettyPrinter.delab e).raw⟩
   let (fmt, _) ← ((withOptions (fun _ => opts) render).run' {} {}).toIO
     { fileName := "<statement>", fileMap := default } { env := env }
-  return fmt.pretty 100
+  let text := fmt.pretty 100
+  requireOk (!text.contains "⋯") "formula truncated by Lean; split the statement for review"
+  return text
 
 def main (args : List String) : IO Unit := do
   initSearchPath (← getBuildDir)
@@ -167,6 +182,7 @@ def main (args : List String) : IO Unit := do
       if head.isConstOf `Refute then "Refute" else "Prop"
     results := results.push <| Json.mkObj [("id", toJson id), ("kind", toJson kind),
       ("statement", toJson (← statement specEnv goal.value)),
+      ("explicit", toJson (← statement specEnv goal.value true)),
       ("axioms", toJson (← dependencies checked #[a]))]
   IO.println <| Json.compress <| Json.mkObj [
     ("runtimeOnly", toJson ((decls.filter runtimeOnly).map (·.name.toString))),

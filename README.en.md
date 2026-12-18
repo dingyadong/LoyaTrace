@@ -1,16 +1,20 @@
 # LoyaTrace
 
-**v0.02.2 · In testing**　·　[简体中文](README.md)　·　[Quick start](#quick-start)　·　[User guide](docs/guide.en.md)　·　[Apache 2.0](LICENSE)
+**v0.05 · In testing**　·　[简体中文](README.md)　·　[Quick start](#quick-start)　·　[User guide](docs/guide.en.md)　·　[Apache 2.0](LICENSE)
 
-LoyaTrace is a local command-line tool for **checking Lean 4 proofs** and **recomputing scores from per-sample PyTorch outputs**.
+LoyaTrace is a local command-line tool for **checking Lean 4 proofs, PyTorch models and experimental results**. Check your own proof, a colleague’s model change or an AI-assisted write-up separately. When you link them, each claim gets a report showing the evidence it uses, any counterexamples and what remains unchecked.
 
-You can use either feature on its own. When a claim draws on both a theorem and an experiment, the report links it to the exact proof and run you used.
+**New in v0.05 — check custom attention formulas.** Replace Softmax with Sigmoid and the code can match your new formula exactly while three weights of 0.5 add up to 1.5. The report checks the implementation and the row-sum claim separately. [Try the example](docs/research.en.md#custom-attention) · [Check multiple training steps](docs/research.en.md#check-multiple-training-steps) · [Link evidence to individual claims](docs/research.en.md#link-a-model-a-run-and-a-proof)
 
 | What you're working on | How to check it |
 | --- | --- |
 | ✍️ You've found a shorter proof | [Try it on the same statement](#check-a-proof). Each version gets its own report. |
 | 🤖 An AI assistant filled in a proof | [Lock the statement first](#checking-an-ai-written-proof). Changing an assumption will fail the check. |
 | 🧪 You're checking a results section | [Check the text against the run](#check-a-measurement). Did 0 correct answers become 2 in the write-up? |
+| 📐 Does the code implement your equation? | [Write the formula separately](docs/research.en.md#independent-math-specification). Try the same code with two specifications that differ only in attention scale. |
+| 🛠️ After replacing Softmax with Sigmoid, is the result still a weighted average? | [Check the new formula and test row sums](docs/research.en.md#custom-attention). The example shows which row breaks the argument. |
+| 🔍 An attention scale disappeared or a training parameter was frozen | [Compare the graph, intermediate values and Lean definitions](docs/research.en.md#check-a-model). A change in trainability is visible even if the output stays the same. |
+| 🧩 Did scaling V help by reducing interference? | [Look for competing explanations and run a control](docs/research.en.md#test-a-causal-explanation). See which predictions disagree. |
 | 🤝 A colleague used a GPU you don't have | [Recompute their scores](#moving-and-reproducing-runs) with Python alone. |
 
 ## Checking an AI-written proof
@@ -33,7 +37,9 @@ cd LoyaTrace
 python loyatrace.py init --demo
 ```
 
-Run initialization once. It creates a math example and two synthetic samples locally. The message `尚未验证` means the example has been registered and still needs its first proof check. **Pick either example below.** The terminal and reports currently use Simplified Chinese.
+If you have a different Lean version installed, select it on **first initialization** with `python loyatrace.py init --lean 4.37.0-rc2 --demo`. For an existing registry use [migration](docs/guide.en.md). Mathlib and TorchLean must also match the selected compiler.
+
+Run initialization once. It creates a math example and two synthetic samples locally. The message `尚未验证` means the example has been registered and still needs its first proof check. **Pick any example below.** The terminal and reports currently use Simplified Chinese.
 
 <details>
 <summary>Which Python and dependencies am I using?</summary>
@@ -43,6 +49,16 @@ On Windows, `.\loyatrace.cmd` can replace `python loyatrace.py`. It prefers the 
 Run `python loyatrace.py doctor` to see your Python, Lean and PyTorch installations. The proof example works without PyTorch. The model example works without Lean. If you've already initialized `Demo`, go straight to the example you want.
 
 </details>
+
+### Try a counterexample with Python alone
+
+A model goes from eight correct answers to nine on the same ten questions. Can the answers alone tell you that reduced feature interference was the only cause?
+
+```sh
+python loyatrace.py challenge examples/challenge.json
+```
+
+This uses [ten synthetic observations](examples/challenge.json). Expect exit code **`1`**. In the directory printed by the command, open section 10 of `claim-001.md`. Two explanations fit every recorded answer but predict different outcomes for a proposed intervention. The checker rejects the claim of a unique cause. The intervention itself has yet to run. [Design a control experiment →](docs/research.en.md#test-a-causal-explanation)
 
 ### Check a proof
 
@@ -95,6 +111,7 @@ python loyatrace.py audit "RUN_DIR"
 ## Where to go next
 
 - **Proofs**　[Create a study](docs/guide.en.md#check-a-mathematical-argument) · [Check finite candidates](docs/guide.en.md#check-a-finite-candidate-table) · [Switch Lean versions](docs/guide.en.md#managing-lean-versions)
+- **Model checks**　[From tokens to vocabulary logits](docs/research.en.md#check-a-pretrained-decoder) · [Check AdamW updates and mixed precision](docs/research.en.md#check-multiple-training-steps)
 - **Experiments**　[Connect your model](docs/guide.en.md#connect-your-own-pytorch-model) · [Understand attention bounds](docs/guide.en.md#interpret-the-numerical-bounds)
 - **Review**　[Check individual claims](docs/claims.en.md) · [Commands and exit codes](docs/guide.en.md#find-a-command-by-task) · [Run the full suite](docs/guide.en.md#optional-dependencies-and-full-checks) · [Troubleshooting](docs/guide.en.md#limits-and-troubleshooting)
 

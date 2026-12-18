@@ -61,7 +61,7 @@ def local_run(folder, receipt):
     """只从命令行指定的目录接收记录。先核对，保留原件，不覆盖同名记录。"""
     from pytorch_bridge.history import replay
     plan, result = replay(folder, receipt, verbose=False)
-    require(plan.get("schema") == 2 and plan.get("claims_spec"),
+    require(plan.get("schema") in (2, 3) and plan.get("claims_spec"),
             "没有预登记判据。可用 audit 查看数据，或在新实验前用 --predict 或 --questions 固定判据")
     run_id = load(folder / "origin.json")["id"]
     dest = RUNS / "bridge" / run_id
@@ -76,7 +76,7 @@ def local_run(folder, receipt):
     return dest, plan, result, actual
 
 
-def from_run(folder, before=None, after=None, quote=None, *, answers=None, receipt=None):
+def from_run(folder, before=None, after=None, quote=None, *, answers=None, receipt=None, model=None):
     folder, plan, result, digest = local_run(folder, receipt)
     spec, q = plan["claims_spec"], plan["question"]
     claims = spec["claims"]
@@ -139,13 +139,13 @@ def from_run(folder, before=None, after=None, quote=None, *, answers=None, recei
                conditions=spec["experiment"], execution="复算旧记录", experiment=ref)
     if result["proofs"]:
         sub.update(proof_origin="指定正式存档", proofs=result["proofs"])
-    return submit(spec, sub, receipt=receipt, template=template)
+    return submit(spec, sub, receipt=receipt, template=template, model=model)
 
 
-def submit(spec, submission, opinion=None, trusted=None, *, receipt=None, template=None):
+def submit(spec, submission, opinion=None, trusted=None, *, receipt=None, template=None, model=None):
     dest = RUNS / "claims" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     code = report(dest, spec, submission, opinion.read_bytes() if opinion else None, trusted,
-                  pending_exit=4, receipt_sha256=receipt)
+                  pending_exit=4, receipt_sha256=receipt, model=model)
     if template is not None:
         write_json(dest / 'answers.json', template)
         print('填写原句和推导后使用 --answers', dest / 'answers.json')

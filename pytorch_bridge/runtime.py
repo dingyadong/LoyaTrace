@@ -12,9 +12,10 @@ import torch
 
 from verify import ROOT, identifier
 from .diagnose import check
+from .dependencies import local_sources
 
 HERE = Path(__file__).resolve().parent
-SHARED = ("__init__", "check", "diagnose", "evidence", "intervene", "probe", "runtime", "worker", "history")
+SHARED = ("__init__", "check", "dependencies", "diagnose", "evidence", "intervene", "probe", "runtime", "worker", "history")
 
 
 def adapter(name):
@@ -40,7 +41,9 @@ def file_hash(path):
 
 def dependency_files(module, plan):
     code = [HERE / (name + ".py") for name in SHARED]
-    code += [Path(module.__file__), ROOT / "check_all.py", ROOT / "verify.py", ROOT / "VERSION"]
+    code.extend(local_sources(Path(module.__file__)))
+    code.extend(local_sources(HERE / "worker.py"))
+    code.append(ROOT / "VERSION")
     if "claims_spec" in plan:
         code += [ROOT / "tools/quick_review.py", ROOT / "tools/claim_spec.py", ROOT / "tools/review.py",
                  ROOT / plan["claims_spec"]["source"]]
@@ -59,6 +62,16 @@ def dependency_files(module, plan):
     return paths
 
 
+def operating_system():
+    if sys.platform != "win32":
+        return platform.platform()
+    # platform.platform() 在 Windows 上尝试运行 ver。无控制台时可能改报
+    # kernel32 的版本。直接记录进程所见版本和内核库版本，始终分别比较两者。
+    v = sys.getwindowsversion()
+    kernel = ".".join(map(str, v.platform_version))
+    return f"Windows-{v.major}.{v.minor}.{v.build}-SP{v.service_pack_major} kernel32-{kernel}"
+
+
 def configure_device(request, dtypes, packages=()):
     device, threads = request.get("device", "cpu"), request.get("threads", 1)
     seed = request.get("seed", 0)
@@ -69,7 +82,7 @@ def configure_device(request, dtypes, packages=()):
         device = "cuda" if torch.cuda.is_available() else "cpu"
     torch.set_num_threads(threads)
     torch.use_deterministic_algorithms(True)
-    env = dict(device=device, python=sys.version, os=platform.platform(), arch=platform.machine(),
+    env = dict(device=device, python=sys.version, os=operating_system(), arch=platform.machine(),
                cpu=platform.processor(), torch=str(torch.__version__), threads=torch.get_num_threads(),
                deterministic=torch.are_deterministic_algorithms_enabled(), seed=seed,
                packages={p: version(p) for p in ("numpy", *packages)})

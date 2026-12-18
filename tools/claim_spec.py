@@ -1,4 +1,5 @@
 """研究者先固定原文、子问题和判据。登记不代表审题通过。"""
+import re
 from math import isfinite
 from pathlib import Path
 
@@ -6,6 +7,8 @@ from pytorch_bridge.diagnose import tolerance
 from tools.review import FIELDS, identity
 from verify import ROOT, RUNS, decode, identifier, load, registry, require, sha, write_json
 
+KINDS = {"math": "数学定理", "fact": "实验事实", "association": "统计相关性",
+         "causal": "因果关系", "mechanism": "机制解释", "conjecture": "未经验证的猜想"}
 ARMS = ("baseline", "promote", "erase")
 OUTCOMES = ("correct", "total", "accuracy", "flips", "max_abs_delta", "mean_abs_delta")
 METRICS = {f"{arm}.{key}" for arm in ARMS for key in OUTCOMES} | {
@@ -15,6 +18,12 @@ OPS = ("<", ">", "<=", ">=", "=")
 
 def number(x):
     return type(x) in (int, float) and isfinite(x)
+
+
+def check_count_tolerance(rule):
+    for operand in (rule["metric"], rule["value"]):
+        if isinstance(operand, str) and operand.endswith((".correct", ".total", ".flips")):
+            require(rule["atol"] == 0, "计数预测必须精确比较，容差须为零")
 
 
 def experiment(plan):
@@ -47,6 +56,13 @@ def validate_question(spec, q, pins):
     require(ids and len(ids) == len(set(ids)), "原题编号为空或重复")
     for c in spec["claims"]:
         kind = c["kind"]
+        if "model_contract_sha256" in c:
+            fingerprint = c["model_contract_sha256"]
+            require(kind != "math" and isinstance(fingerprint, str) and re.fullmatch("[0-9a-f]{64}", fingerprint),
+                    "实验或联合结论的 model_contract_sha256 须为 64 位小写十六进制摘要")
+        if "inference" in c:
+            require(isinstance(c["inference"], str) and c["inference"] in KINDS
+                    and (c["inference"] == "math") == (kind == "math"), "推论类别与证据类型不一致")
         require(kind in ("math", "joint", "experiment") and c["question"].strip()
                 and c["scope"].strip(), f"{c['id']} 缺问题、证据类型或范围")
         refs = set(c["goals"])
@@ -63,6 +79,7 @@ def validate_question(spec, q, pins):
             p = c["prediction"]
             require(p["metric"] in metrics and p["op"] in OPS and number(p["atol"]) and p["atol"] >= 0
                     and (number(p["value"]) or p["value"] in metrics), "判据的指标、方向、阈值或容差错误")
+            check_count_tolerance(p)
         require(c["steps"], "须列出关键步骤")
         sources = refs | set(metrics)
         allowed = sources | {f"P{i+1}" for i in range(len(q["premises"]))}

@@ -27,10 +27,12 @@ def report(plan, result):
     lines = ["# 指定检查通过，题意待独立复核", "", plan["question"]["question"], "",
              "[预先固定的问题、前提、样本和参数](plan.json) · [逐行结果](result.json) · [文件指纹](SHA256SUMS)",
              "", "## 正式命题", ""]
-    if plan.get("schema") == 2:
+    if plan.get("schema") in (2, 3):
         env = plan["environment"]
         lines[3:3] = [f"设备 {env.get('gpu', env['device'])}，PyTorch {env['torch']}，线程 {env['threads']}，"
                       f"种子 {env['seed']}。下表只核对此次输入，未签发可引用结论。", ""]
+        if site.get("intervention_check") == "projection-v1":
+            lines[3:3] = ["已独立核对干预前后整张投影输入及模型输出。离线逐行复算目标头的权重、V 及向量变化。", ""]
         if "context_atol" in site:
             for dtype, group in result["groups"].items():
                 err = max(d["context_abs_error"] for d in group["details"])
@@ -67,7 +69,7 @@ def report(plan, result):
               "干预可以越过原打分机制的上限。它测量固定网络对一次内部替换的响应。"
               "本轮没有训练新模型。浮点容差是实验设置，未证明整网浮点误差界或 GPU 一致性。"
               "题意、因果解释及任何额外推广均未获自动认证。", ""]
-    if plan.get("schema") == 2:
+    if plan.get("schema") in (2, 3):
         lines.extend(["", "强制改变目标份额可能提高或降低其原值。另见原始逐题输出和执行环境。", ""])
     return "\n".join(lines)
 
@@ -75,7 +77,9 @@ def report(plan, result):
 
 def receipts(folder, plan):
     request = load(folder / "request.json")
-    if plan.get("schema") == 2:
+    if plan.get("schema") in (2, 3):
+        if plan["schema"] == 3:
+            check(plan["site"].get("intervention_check") == "projection-v1", "缺失干预检查契约")
         origin = load(folder / "origin.json")
         check(re.fullmatch(r"\d{8}-\d{6}-\d{6}", origin["id"]), "无效运行编号")
         check(digest(origin) == plan["origin_sha256"] and digest(request) == plan["request_sha256"],
@@ -139,7 +143,7 @@ def verify_copy(folder, name, plan, ref):
 def replay(folder, trusted=None, *, verbose=True):
     folder = folder.resolve()
     plan = checked_archive(folder)
-    if plan.get("schema") == 2:
+    if plan.get("schema") in (2, 3):
         sources = {n for n in plan["inputs"]["files"] if n not in ("checkpoint", "data") and not n.startswith("asset/")}
         required = {"plan.json", "origin.json", "request.json", "result.json", "报告.md", "SHA256SUMS"}
         required.update("source/" + name for name in sources)
@@ -155,7 +159,7 @@ def replay(folder, trusted=None, *, verbose=True):
     if trusted is not None:
         check(trusted.lower() == receipt, "外部收据指纹不符")
     expected = receipts(folder, plan)
-    if plan.get("schema") == 2 and "claims_spec" in plan:
+    if plan.get("schema") in (2, 3) and "claims_spec" in plan:
         from tools.claim_spec import archived_question
         archived_question(folder, plan)
     groups = check_groups(folder, plan, expected)

@@ -1,6 +1,6 @@
 # 从一句回答查到原始证据
 
-**LoyaTrace v0.02.2 · 正在测试**　|　[返回首页](../README.md) · [English](claims.en.md)
+**LoyaTrace v0.05 · 正在测试**　|　[返回首页](../README.md) · [English](claims.en.md)
 
 用[统一入口](guide.zh-CN.md#核对一条实验读数)可自动整理实验记录、答对数和联合结论。下文也保留了直接调用底层脚本的例子。统一入口用退出码 4 表示待独立复核，底层 `tools/claims.py` 用 2。
 
@@ -104,14 +104,15 @@ python -X utf8 tools/claims.py --spec work/math/spec.json --submission work/math
 把 `RUN_DIR` 换成上例的 CPU 实验目录。这里只读存档，不用重新运行模型。
 
 ```sh
-python loyatrace.py review --from-run "RUN_DIR" --quote "在 CPU 上，干预后 2 道题中答对 0 道，未测试 GPU。"
+python loyatrace.py review --from-run "RUN_DIR" --quote "在 CPU 上，答对数从 2 变为 0，未测试 GPU。"
 ```
 
-查看输出中的“原句核对”，再打开 `报告.md` 看每一项的原话和复算值。下面三句话都用了同一份记录。
+查看输出中的“原句核对”，再打开 `报告.md` 看每一项的原话和复算值。下表用同一份记录检查四句话。**前两句都返回 4**。第一句的数字已核对，等待独立审查。第二句只写了干预后的成绩，还缺少比较所需的基线。
 
 | 原句 | 核对结果 | 下一步 |
 | --- | --- | --- |
-| 在 CPU 上，干预后 2 道题中答对 0 道，未测试 GPU。 | 已识别项一致，返回 4 | 读数与记录相符，正式引用前仍须独立审查 |
+| 在 CPU 上，答对数从 2 变为 0，未测试 GPU。 | 已识别项一致，返回 4 | 读数相符，正式引用前仍须独立审查 |
+| 在 CPU 上，干预后 2 道题中答对 0 道，未测试 GPU。 | 尚未核对完整，返回 4 | 干预后的 0/2 与记录相符，补上干预前的成绩再比较 |
 | 干预前后分别答对 2 道和 1 道。 | 与证据冲突，返回 1 | 核对第二组，记录中是 0 道 |
 | 答对数从 2 变为 0，另一个指标为 42。 | 尚未核对完整，返回 4 | 写清指标、实验组和单位，并提供对应记录 |
 
@@ -144,7 +145,7 @@ python loyatrace.py review --from-run "RUN_DIR" --answers examples/joint-answers
 
 - **原题**包括 `question`、`domain`、`quantifiers`、非空 `premises` 列表、`conclusion` 和 `bindings`。与实验关联时另列 `scoring`，并与适配器一致。
 - **子问题**列出 `scope`、`goals`、`witness` 和 `steps`。步骤中的 `P1` 表示第一条前提，`S1` 表示前面的第一步。每步还须包含一个登记的命题或指标，附上 `target`。提交回答时补上 `argument` 写明文字推导。
-- **实验条件**由 [experiment(plan)](../tools/claim_spec.py) 提取。先确定模型、样本及干预位置，明确指标、比较方向、阈值和容差。计数的报数容差必须是 0。
+- **实验条件**由 [experiment(plan)](../tools/claim_spec.py) 提取。先确定模型、样本及干预位置，明确指标、比较方向、阈值和容差。答对数、总数和翻转数在比较的任一侧出现时，容差必须为 0。核对时也会逐步检查推导中能识别的实验数字。自动填好的数值无法替原句表达比较关系。遇到工具读不懂的说法，仍需逐条人工核对。
 - **正文**按行保存到 `text`。每个回答用从 1 开始的 `line` 和完整 `quote` 引用一行。每个非空行都要归到一个编号或单独列出的 `conjectures`。独立审查者核对原句是否夹带额外结论。
 - **联合结论**须把相关课题及目标放进原题的 `bindings`，并在 `goals` 中使用 `Study.Goal.name`。将本轮实验 `result.json` 的 `proofs` 原样引用到提交材料。把自然数示例与一个无关的注意力实验放在一起，并不能建立理论与实验的联系。
 
@@ -161,6 +162,8 @@ python -X utf8 tools/claims.py --spec work/spec.json --submission work/submissio
 ## 独立审查与最终判定
 
 让审查者取得逐条报告目录中的 `packet.json` 和 `blank.json`。前者是审查材料，后者是与材料指纹绑定的空白表。逐条审查需要使用 `tools/claims.py` 生成的表，`tools/review.py` 生成的是另一张仅用于审题的表。
+
+每项理由请写出所核对的原文或读数，以及据此作出的判断。只写 `ok` 或逐格复制同一理由会被拒绝。报告保留审查者和理由。这些格式检查不能验证身份或判断理由本身正确。中文计数支持零至九十九的常见写法。缺少比较的一侧、表意不清或未识别的数字会保留为待核实。
 
 审查者在副本中填入 `reviewer`，对每一项给出 `一致` 或 `不一致`，并在 `reason` 中写明具体依据。请审查者通过独立渠道提供完成文件的 SHA-256。将下面的 `TRUSTED_SHA256` 替换为该值。例一可按下面的方式提交意见。
 

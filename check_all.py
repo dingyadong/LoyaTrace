@@ -19,14 +19,14 @@ def worker_count(value):
     return count
 
 
-def run(args, log=subprocess.PIPE, errors=subprocess.PIPE):
-    return subprocess.run([sys.executable, "-X", "utf8", *args], cwd=ROOT, stdout=log, stderr=errors)
+def run(args, log=subprocess.PIPE, errors=subprocess.PIPE, python=sys.executable):
+    return subprocess.run([python, "-X", "utf8", *args], cwd=ROOT, stdout=log, stderr=errors)
 
 
-def run_step(path, args):
+def run_step(path, args, python=sys.executable):
     print(f"正在复核　{path.relative_to(ROOT)}", flush=True)
     with path.open("wb") as log, path.with_suffix(".stderr").open("wb") as err:
-        return run(args, log, err).returncode
+        return run(args, log, err, python).returncode
 
 
 def formal_record(folder, name, pin):
@@ -74,7 +74,7 @@ def evidence(name, pin, proc):
 
 def inputs(pins):
     files = {p for pattern in ("*.py", "*.lean", "*.json", "lean-toolchain", "tests/*.py",
-                               "tools/*.py", "pytorch_bridge/*.py", "pytorch_bridge/*.json",
+                               "tools/*.py", "tools/operators/*.lean", "tools/operators/study.json", "pytorch_bridge/*.py", "pytorch_bridge/*.json",
                                "examples/*.py", "examples/*.json", "requirements*.txt", "lakefile.toml", "studies/*/题意.json",
                                "studies/*/environment.lock.json", "pytorch_bridge/adapters/*.py",
                                "pytorch_bridge/adapters/*.json", "VERSION", "examples/*.yaml",
@@ -138,6 +138,9 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
             mask = pool.submit(run_step, folder / "torchlean.log", ["examples/check_causal.py", str(folder)])
         if pytorch:
             model = pool.submit(bridge, pytorch, folder, claims_spec, experiment)
+        if torchlean and pytorch:
+            formulas = pool.submit(run_step, folder / "formulas.log",
+                                   ["examples/check_spec.py", str(folder / "formulas")], pytorch)
         jobs = {name: pool.submit(run, ["verify.py", "check", name]) for name in pins}
         with proof.open("wb") as log, proof.with_suffix(".stderr").open("wb") as err:
             for name, job in jobs.items():
@@ -179,6 +182,10 @@ def main(frozen=False, pytorch=None, claims_spec=None, experiment=None, torchlea
         ok = mask.result() == 0
         passed = passed and ok
         lines.append(f"| TorchLean 因果掩码正反例 | {'通过' if ok else '未通过'} | [torchlean.log]({base}/torchlean.log) |")
+    if torchlean and pytorch:
+        ok = formulas.result() == 0
+        passed = passed and ok
+        lines.append(f"| 标准与门控注意力的独立规范、算子证明和错误缩放反例 | {'通过' if ok else '未通过'} | [formulas.log]({base}/formulas.log) |")
     if pytorch:
         ok, result = model.result()
         passed = passed and ok

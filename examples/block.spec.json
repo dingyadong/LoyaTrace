@@ -1,0 +1,24 @@
+{
+  "question": "对任意两行四维输入，在共用查询和键权重、固定值投影与位置表时，实际提取的实数前向是否等于带 1/2 缩放、因果掩码、ReLU、残差及逐行归一化的以下定义？",
+  "assumptions": ["固定长度为 2，位置表由构造函数生成"],
+  "bindings": {
+    "input:x": ["input", [2, 4]],
+    "state:position": ["buffer", [2, 4]],
+    "state:query": ["trainable", [4, 4]],
+    "state:value": ["fixed", [4, 4]],
+    "state:norm.weight": ["trainable", [4]],
+    "state:norm.bias": ["trainable", [4]]
+  },
+  "aliases": {"state:key": "state:query"},
+  "nodes": [
+    ["h", "add", "input:x", "state:position"],
+    ["q", "mm", "h", "state:query"],
+    ["k", "mm", "h", "state:key"],
+    ["v", "mm", "h", "state:value"],
+    ["z", "attention", "q", "k", "v", true, 0.5],
+    ["a", "relu", "z"],
+    ["r", "add", "h", "a"],
+    ["out", "layer_norm", "r", "state:norm.weight", "state:norm.bias", 0.00001]
+  ],
+  "output": "out"
+}

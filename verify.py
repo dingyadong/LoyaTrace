@@ -48,7 +48,8 @@ def load(path):
 
 
 def write_json(path, obj):
-    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # 新生成的同一份 JSON 在 Windows 和 Linux 必须逐字节一致。
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def identifier(name):
@@ -219,7 +220,7 @@ def environment(files, log):
     home = Path(os.getenv("ELAN_HOME", Path.home() / ".elan"))
     lean = Path(os.getenv("RESEARCH_LEAN", home / "toolchains" / toolchain / "bin" /
                           ("lean.exe" if os.name == "nt" else "lean"))).resolve()
-    require(lean.is_file(), f"缺少编译器 {lean}，可运行 elan toolchain install {version} 或设置 RESEARCH_LEAN")
+    require(lean.is_file(), f"要求 {version}。未找到 {lean}，可运行 elan toolchain install {version} 或设置 RESEARCH_LEAN。首次初始化可用 init --lean 版本号")
     env = os.environ.copy()
     env["LEAN_SYSROOT"] = str(lean.parent.parent)
     env["PATH"] = str(lean.parent) + os.pathsep + env["PATH"]
@@ -248,13 +249,61 @@ def environment(files, log):
     return lean, env, version.split(":v")[1]
 
 
+# 这段启动代码由核验进程在加载时保存，编译期间不从工作目录再次导入。
+# 只限制编译进程派生子进程，不能隔离同账号的任意文件或网络访问。
+COMPILER_GUARD = """
+import ctypes as c, os, sys, subprocess
+if sys.platform == 'win32':
+    from ctypes import wintypes as w
+    class Limits(c.Structure):
+        _fields_ = [('process', c.c_int64), ('job', c.c_int64), ('flags', w.DWORD),
+                    ('min', c.c_size_t), ('max', c.c_size_t), ('active', w.DWORD),
+                    ('affinity', c.c_size_t), ('priority', w.DWORD), ('scheduling', w.DWORD)]
+    api = c.WinDLL('kernel32', use_last_error=True)
+    api.CreateJobObjectW.restype = w.HANDLE
+    job = w.HANDLE(api.CreateJobObjectW(None, None))
+    # 仅启动器和一个 Lean，禁止脱离作业。启动器退出时终止作业内剩余进程。
+    class Extended(c.Structure):
+        _fields_ = [('basic', Limits), ('io', c.c_uint64 * 6), ('memory', c.c_size_t * 4)]
+    cap = Extended(basic=Limits(flags=0x2008, active=2))
+    if (not job or not api.SetInformationJobObject(job, 9, c.byref(cap), c.sizeof(cap))
+            or not api.AssignProcessToJobObject(job, w.HANDLE(-1))):
+        raise c.WinError(c.get_last_error())
+    sys.exit(subprocess.call(sys.argv[1:]))
+if sys.platform.startswith('linux'):
+    import errno
+    lib = c.CDLL('libseccomp.so.2')
+    lib.seccomp_init.restype = c.c_void_p
+    ctx = c.c_void_p(lib.seccomp_init(0x7fff0000))
+    if not ctx: raise OSError('seccomp_init failed')
+    class Filter(c.Structure):
+        _fields_ = [('arg', c.c_uint), ('op', c.c_int), ('mask', c.c_uint64), ('value', c.c_uint64)]
+    for name in (b'fork', b'vfork', b'clone3', b'clone'):
+        nr = lib.seccomp_syscall_resolve_name(name)
+        if nr < 0: continue
+        # 允许普通线程。clone3 返回 ENOSYS 让 libc 改用参数可检查的 clone。
+        cond = [Filter(0, 7, 0x10000, 0)] if name == b'clone' else []
+        action = 0x50000 | (errno.ENOSYS if name == b'clone3' else errno.EPERM)
+        if lib.seccomp_rule_add(ctx, action, nr, len(cond), *cond): raise OSError('seccomp rule failed')
+    if lib.seccomp_load(ctx): raise OSError('seccomp_load failed')
+    os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+
+def confirm_version(version, expected):
+    require(version.startswith(f"Lean (version {expected},"), f"Lean 版本不匹配，要求 {expected}，实际 {version}")
+
+
 def certify(files, info, directory, log):
     lean, env, expected = environment(files, log)
 
-    def run(*args):
+    def run(*args, cwd=directory, source=None, compile_module=False):
         log.write(f"\n> {lean} {' '.join(args)}\n")
         log.flush()
-        proc = subprocess.run([str(lean), *args], cwd=directory, env=env,
+        cmd = [str(lean), *args]
+        if compile_module and sys.platform.startswith(("win32", "linux")):
+            cmd = [sys.executable, "-I", "-S", "-c", COMPILER_GUARD, *cmd]
+        proc = subprocess.run(cmd, cwd=cwd, env=env, input=source,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=360)
         output = proc.stdout.decode("utf-8", errors="replace")
         log.write(output)
@@ -264,14 +313,16 @@ def certify(files, info, directory, log):
 
     log.write(f"编译器 SHA256 {sha(lean.read_bytes())}\n")
     version = run("--version")
-    require(version.startswith(f"Lean (version {expected},"), f"Lean 版本不匹配 {version}")
-    inputs = {f: data for f, data in files.items() if f.endswith(".lean") or f == "decision.txt"}
+    confirm_version(version, expected)
+    inputs = {f: files[f] for f in ("Framework.lean", "Spec.lean", "Proof.lean", "decision.txt") if f in files}
+    log.write(f"审计器 stdin SHA256 {sha(files['Audit.lean'])}，编译平台 {sys.platform}\n")
     for f, data in inputs.items():
         (directory / f).write_bytes(data)
     for name in ("Framework", "Spec", "Proof"):
         out, index = name + ".olean", name + ".ilean"
         # include_str 按源文件所在目录读取，命令行需明确给出该目录。
-        run("-DwarningAsError=true", "-o", out, "-i", index, "./" + name + ".lean")
+        run("-E", "hasSorry", "-o", out, "-i", index, "./" + name + ".lean", compile_module=True)
+        require(not os.path.lexists(directory / "Audit.lean"), "编译期间文件改变 Audit.lean")
         for filename, blob in inputs.items():
             require((directory / filename).read_bytes() == blob, f"编译期间文件改变 {filename}")
         inputs[out] = (directory / out).read_bytes()
@@ -285,8 +336,23 @@ def certify(files, info, directory, log):
     modules = []
     if "torchlean.lock.json" in files:
         modules = decode(files["torchlean.lock.json"])["modules"]
-    result = json.loads(run("-DwarningAsError=true", "--run", "Audit.lean", *modules, *info["goals"]),
-                        object_pairs_hook=unique)
+    # 仅复制进程内已保存的编译产物。审计器从 stdin 读取，不执行可写目录中的同名文件。
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        artifacts = {k: v for k, v in inputs.items() if k.endswith((".olean", ".ilean"))}
+        for k, v in artifacts.items():
+            (work / k).write_bytes(v)
+        output = run("-DwarningAsError=true", "--stdin", "--run", "Audit.lean", *modules, *info["goals"],
+                     cwd=work, source=files["Audit.lean"])
+        require(set(p.name for p in work.iterdir()) == artifacts.keys() and
+                all((work / k).read_bytes() == v for k, v in artifacts.items()), "内核重验期间产物改变")
+        require(not os.path.lexists(directory / "Audit.lean") and
+                all((directory / k).read_bytes() == v for k, v in inputs.items()), "内核重验期间编译目录改变")
+    result = json.loads(output, object_pairs_hook=unique)
+    require(isinstance(result, dict) and isinstance(result.get("goals"), list) and
+            all(isinstance(g, dict) and isinstance(g.get("explicit"), str) and g["explicit"].strip()
+                and "⋯" not in g["explicit"] and "⋯" not in g.get("statement", "⋯") for g in result["goals"]),
+            "内核报告缺少完整公式")
     require([g["id"] for g in result["goals"]] == list(info["goals"]), "内核报告未覆盖全部命题")
     result["version"] = version
     return result
@@ -304,6 +370,8 @@ def markdown(record, info):
             f"{record['time']} · [完整输出](check.log) · [机器记录](result.json) · [文件指纹](SHA256SUMS)", ""]
     if record["status"] != "拒绝":
         text += ["本页只给出所列形式命题的检查状态。题意待独立复核，未由此核验任何 PyTorch 实验。", ""]
+    if "compiler_guard" in record:
+        text += ["编译子进程限制　" + record["compiler_guard"] + "。同账号文件系统未隔离。", ""]
     if info:
         text += [f"## {literal(info['title'])}", "", "**适用范围**　" + literal(info["scope"]), "",
                  "[原始题目与说明](study.json)", ""]
@@ -327,11 +395,13 @@ def markdown(record, info):
                         f"{', '.join(g['axioms']) or '无'} |")
         text += ["", "## 实际证明的命题", "",
                  "请逐条核对变量类型、量词顺序和前提。Lean 从内核重验过的定义打印公式，"
-                 "会省略隐式参数，`⋯` 也表示有省略。完整定义见 [Spec.lean](Spec.lean)，"
+                 "下方同时显示运算符实际调用的常量、类型和实例。完整定义见 [Spec.lean](Spec.lean)，"
                  "`Under` 和 `Refute` 见 [Framework.lean](Framework.lean)。"]
         for g in r["goals"]:
             text += ["", f"### Goal.{g['id']}", ""]
             text.extend("    " + line for line in g["statement"].splitlines())
+            text += ["", "显式参数与运算实例（请核对自定义加法、除法等）", ""]
+            text.extend("    " + line for line in g["explicit"].splitlines())
         text += ["", "[查看证明](Proof.lean)", "",
                  "这里只检查 Lean 命题。中文释义、建模与实物的对应、外部数据来源须另行核对。", "", r["version"]]
     return "\n".join(text) + "\n"
@@ -371,7 +441,9 @@ def verify(name, expected, draft=False, table=None, source=None):
                 status = "已验证拒绝依据" if files["decision.txt"] == b"reject" else "候选表已核验"
                 for desc in info["goals"].values():
                     print(desc)
-            record.update(status=status, audit=audit)
+            record.update(status=status, audit=audit,
+                          compiler_guard={"win32": "Windows 作业对象", "linux": "Linux seccomp"}.get(
+                              sys.platform, "当前平台未启用"))
             print(f"{name}　{record['status']}　{len(audit['goals'])} 条命题，"
                   f"{audit['replayed']} 个声明", flush=True)
         except (Rejected, OSError, ValueError, subprocess.SubprocessError) as exc:

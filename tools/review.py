@@ -60,6 +60,7 @@ def formal(name, binding, ref, *, verified_copy=None):
         definitions[path.relative_to(ROOT).as_posix()] = "\n".join(
             f"{i}  {line}" for i, line in enumerate(lines, 1))
     return dict(report=report.relative_to(ROOT).as_posix(), receipt_sha256=receipt, pin=pin,
+                explicit={g: goals[g].get("explicit") for g in ids},
                 statements=statements, kinds={g: goals[g]["kind"] for g in ids},
                 definitions=definitions, upstream=upstream, scope=load(folder / "study.json")["scope"])
 
@@ -86,9 +87,14 @@ def decisions(material, note, fields):
     require(note["packet_sha256"] == identity(material), "题意、定义域、量词、前提、结论或形式命题已变化")
     require(isinstance(note["reviewer"], str) and note["reviewer"].strip(), "缺少审查者")
     require(isinstance(note["decisions"], dict) and set(note["decisions"]) == set(fields), "独立意见未逐项核对")
+    reasons = set()
     for key, item in note["decisions"].items():
-        require(item["decision"] in ("一致", "不一致") and isinstance(item["reason"], str)
-                and item["reason"].strip(), f"{key} 缺少判断或依据")
+        require(isinstance(item, dict) and item.get("decision") in ("一致", "不一致")
+                and isinstance(item.get("reason"), str), f"{key} 缺少判断或依据")
+        reason = re.sub(r"[\W_]", "", item["reason"]).casefold()
+        require(len(reason) >= 6 and len(set(reason)) >= 4 and reason not in reasons,
+                f"{key} 请给出针对该项的具体依据，不能只写 ok 或重复同一理由")
+        reasons.add(reason)
     return all(x["decision"] == "一致" for x in note["decisions"].values())
 
 
@@ -122,7 +128,7 @@ def main():
     agreed = opinion(material, blob, args.trusted_sha256)
     state = "外部意见逐项一致" if agreed else "外部意见指出不一致"
     write_json(dest / "result.json", dict(review=state, sha256=args.trusted_sha256,
-                                           packet_sha256=identity(material)))
+                                           packet_sha256=identity(material), opinion=decode(blob)))
     print(state, "本地校验不认证审查者身份，也不核验实验。")
     return 0 if agreed else 1
 

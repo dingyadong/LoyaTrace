@@ -27,8 +27,14 @@ def paired(a, b, da, db, site):
               ("logit", "weights", "scores", "keys", "query_vector", "residual", "attention")}
     if "context_atol" in site:
         errors["context_abs_error"] = difference(a["context_abs_error"], b["context_abs_error"])
+    arm_fields = ("logit", "weight", "delta_context")
+    if site.get("intervention_check") == "projection-v1":
+        check(a["length"] == b["length"], "真实序列长度不同")
+        for key in ("values", "projected"):
+            errors[key] = difference(a[key], b[key])
+        arm_fields += ("distribution", "projected")
     for arm in ("promote", "erase"):
-        for key in ("logit", "weight", "delta_context"):
+        for key in arm_fields:
             errors[f"{arm}.{key}"] = difference(a[arm][key], b[arm][key])
     left, right = decisions(a, da, site), decisions(b, db, site)
     return dict(id=a["id"], errors=errors, max_error=max(errors.values()), original=left, repeat=right,
@@ -38,7 +44,7 @@ def paired(a, b, da, db, site):
 def compare(left, right):
     pa, ra = replay(left, verbose=False)
     pb, rb = replay(right, verbose=False)
-    check(pa.get("schema") == pb.get("schema") == 2, "仅新版存档预先固定了复现标准")
+    check(pa.get("schema") == pb.get("schema") in (2, 3), "仅新版存档预先固定了复现标准")
     check(pa["origin_sha256"] != pb["origin_sha256"], "不能用同一轮存档充当独立复现")
     for key in ("inputs", "tensors", "model", "ids", "labels", "question", "dtypes", "site", "adapter", "comparison"):
         check(digest(pa[key]) == digest(pb[key]), f"实验条件不同，不能直接比较 {key}")

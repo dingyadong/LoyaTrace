@@ -1,11 +1,12 @@
 # LoyaTrace user guide
 
-[Back to overview](../README.en.md) · [简体中文](guide.zh-CN.md) · [Claim review guide](claims.en.md) · [Commands and exit codes](#find-a-command-by-task)
+**v0.05 · In testing**　·　[Back to overview](../README.en.md) · [简体中文](guide.zh-CN.md) · [Claim review guide](claims.en.md) · [Commands and exit codes](#find-a-command-by-task)
 
 | Task | Start here |
 | --- | --- |
 | Check a proof | [Write a complete proof](#check-a-mathematical-argument) · [Check a candidate table](#check-a-finite-candidate-table) · [Manage Lean versions](#managing-lean-versions) |
 | Check a result | [Check a sentence](#check-a-measurement) · [Try a pretrained model](#try-a-pretrained-language-model) · [Connect your model](#connect-your-own-pytorch-model) |
+| Check a modified network | [Custom attention](research.en.md#custom-attention) · [Gradients and updates](research.en.md#check-multiple-training-steps) · [Causal explanations](research.en.md#test-a-causal-explanation) |
 | Work with a colleague | [Move or reproduce a run](#moving-and-reproducing-runs) · [Review several claims](claims.en.md#review-several-claims-together) · [Get an independent review](claims.en.md#independent-review-and-citation-decisions) |
 | Maintain the project | [Optional dependencies and full checks](#optional-dependencies-and-full-checks) · [Troubleshooting](#limits-and-troubleshooting) |
 
@@ -132,7 +133,7 @@ Use the relevant directory under `runs/claims/` for `REVIEW_DIR`. Obtain `SHA256
 
 The [sample config](../examples/llama.json) selects SmolLM2-135M. The download script fetches a pinned configuration, tokenizer and single weight file, verifying all three SHA256 values. Existing files are verified in place. Inference uses only local files under `work/SmolLM2-135M/`.
 
-Use a dedicated Python environment with PyTorch already installed for the device. `deps` checks the [tested Llama dependencies](../requirements-llama.txt). Only run `deps --install` if needed. It may change package versions in that interpreter. The probe depends on internal interfaces in `transformers==4.57.3`. Other versions need numerical validation. Historical review needs none of these packages.
+Use a dedicated Python environment with PyTorch already installed for the device. `deps` checks the [tested Llama dependencies](../requirements-llama.txt). Only run `deps --install` if needed. It may change package versions in that interpreter. The probe accepts `transformers` 4.57.1 and 4.57.3. The installer pins 4.57.3. Other versions need numerical validation. Historical review needs none of these packages.
 
 ```sh
 python loyatrace.py deps
@@ -147,6 +148,8 @@ The last token of each of the [six texts](../examples/next_token.json) is held o
 To compare counts, add `--predict same`, `--predict increase` or `--predict decrease` before running the experiment. Use `review --from-run "RUN_DIR"` on that new run. The review checks the predicted direction and reported counts separately. Predictions cannot be added retroactively.
 
 ## Connect your own PyTorch model
+
+Runs track project Python files imported statically by the adapter and check local modules loaded at runtime. Use normal imports and declare other assets in `sources`. Custom loaders, third-party packages and hostile code with the same user privileges need separate review. Schema 3 checks the actual projection inputs and archives visible V vectors and weights per arm for offline recomputation. Schema 2 supports historical reads. Rerun to supply the missing evidence for new claims.
 
 Use a configuration file to switch compatible weights. For other architectures, add a separate `pytorch_bridge/adapters/NAME.py` and select `--adapter NAME`. Keep existing adapters intact. See [demo](../pytorch_bridge/adapter.py) and [llama](../pytorch_bridge/adapters/llama.py). Each run fingerprints the chosen adapter, shared probe, inputs and question. Modifying an unrelated adapter leaves the run valid.
 
@@ -201,9 +204,13 @@ You can recompute counts with just the directory. A missing local execution rece
 
 `auto` selects CUDA when available and otherwise CPU. You can require `--device cpu` or `--device cuda`, and set `--threads 4 --seed 0 --dtypes fp32 fp16 bf16 fp64`. Failure to satisfy an explicit device, precision, driver metadata or determinism requirement stops the run. CUDA uses the current default visible device, records the GPU, capability, driver, CUDA, cuDNN and PyTorch versions, and disables TF32. Each new device needs testing.
 
+Use byte-identical weights and data on both machines. Generated JSON now uses LF on both platforms. Existing files stay unchanged. Even a line ending change in an older demo input affects its hash. Use `--checkpoint` and `--data` to point to copies of the same files. Windows records the process-visible OS and kernel library versions separately. Schema 3 also compares V, intervention distributions and projection inputs per sample.
+
 The predeclared absolute comparison thresholds are `1e-12` for fp64, `2e-5` for fp32, `0.004` for fp16 and `0.035` for bf16. A changed prediction, correctness flag or key decision on any sample, or a numerical discrepancy exceeding its limit, fails comparison. Matching total counts alone are insufficient. The Llama example uses fp32 Softmax, which affects the within-run probability check. Paired interventions still require exact baseline equality.
 
 Complete v0.01 experiment directories can be audited historically. They lack the source snapshots and comparison criteria of v0.02, so strict comparison needs new runs. Paths within the project are relative. Original locations are retained as provenance. Historical audits do not visit those paths.
+
+**Upgrading to v0.05**　Keep the original run directory and the receipt digest you stored separately. Use `audit` to check the saved measurements and `reproduce` to collect a fresh run. The tool version is part of the environment check, so `audit --current` may flag an upgrade. Intervention measurements missing from an older archive require a new run.
 
 ## Managing Lean versions
 
@@ -279,6 +286,7 @@ Use `python loyatrace.py --help`. Exit codes are `0` for the requested operation
 | Extending a result to new data, training or GPU execution | Register a new plan and test the wider scope. A run only covers its observed inputs, devices and conditions. |
 
 - SHA-256 fingerprints detect differences from a known record. If one party can replace both files and fingerprints, the archive alone cannot authenticate the operator, the reviewer or the execution time.
+- Check both the readable goal and its explicit operators, types and instances against the source definitions. Ordinary warnings stay in the log. Proof placeholders are rejected. Compilation restricts child processes via Windows Job Objects or Linux `libseccomp.so.2`. Other platforms lack this restriction. Kernel replay runs in a separate directory using the saved auditor source.
 - Compiling Lean files and loading model adapters can execute code. Isolate untrusted inputs. The tool supplies no operating-system sandbox.
 - Git ignores `studies/`, `runs/`, `work/`, local registries, build directories and common checkpoint formats by default. Reports may contain local paths, samples and model details. Inspect every file you intend to share.
 

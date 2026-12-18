@@ -1,7 +1,7 @@
 """比较登记字段和能定位的原句读数，推理和语义仍须独立核对。"""
 from tools.claim_text import inspect_quote, multiple_sentences
 from tools.claim_evidence import issue, proof_check
-from tools.claim_spec import number
+from tools.claim_spec import check_count_tolerance, number
 from tools.review import identity
 
 NA = "不适用"
@@ -78,6 +78,7 @@ def observations(group):
 
 
 def predict(rule, values, tol):
+    check_count_tolerance(rule)
     left = values[rule["metric"]]
     right = rule["value"] if number(rule["value"]) else values[rule["value"]]
     d, eps = left - right, rule["atol"]
@@ -179,6 +180,16 @@ def judge(c, answers, lines, records, errors, execution, result, common, model_i
             if result and isinstance(row["quote"], str):
                 values = {dtype: observations(g) for dtype, g in result["groups"].items()}
                 checks, conflicts = inspect_quote(row["quote"], values, execution["conditions"])
+                for step in row["steps"]:
+                    text = step["actual"].get("argument")
+                    if not isinstance(text, str) or not text.strip():
+                        continue
+                    items, problems = inspect_quote(text, values, execution["conditions"])
+                    step["text_checks"] = items
+                    for err in problems:
+                        fault = issue(f"第 {step['step']} 步推导 {err['reason']}", err["code"])
+                        step["issues"].append(fault)
+                        conflicts.append(fault)
                 # 自动填入的结构化答案不能代替原句。只识别出设备等条件时仍缺实测结论。
                 measured = {item["metric"] for item in checks if "metric" in item}
                 relevant = set(c["metrics"])
@@ -188,13 +199,23 @@ def judge(c, answers, lines, records, errors, execution, result, common, model_i
                         relevant.update(pair)
                         if arm != "erase":
                             relevant.add("direction")
-                if not measured & relevant:
+                compared = {c["prediction"]["metric"], c["prediction"]["value"]}
+                groups = {k.split(".")[0] for k in compared if isinstance(k, str)
+                          and k.endswith((".correct", ".accuracy"))}
+                read = {k.split(".")[0] for k in measured if k.endswith((".correct", ".accuracy"))}
+                if "values" in row.get("autofill", []) and len(groups) == 2 and not groups <= read and not (
+                        groups == {"baseline", "promote"} and "direction" in measured):
+                    reason = "缺少比较双方的读数或变化方向，不能用自动填表补足原句"
+                    checks.append(dict(field="尚未核对", reported=row["quote"], expected=reason, match=None))
+                    conflicts.append(issue(reason, 2))
+                elif not measured & relevant:
                     reason = "没有识别出实验读数或变化方向，请写明组别和指标"
                     checks.append(dict(field="尚未核对", reported=row["quote"], expected=reason, match=None))
                     conflicts.append(issue(reason, 2))
                 row["text_checks"] = checks
                 row["text_status"] = ("与证据冲突" if any(x["code"] == 1 for x in conflicts) else
-                                      "尚未核对完整" if any(x["match"] is None for x in checks) else "已识别项一致")
+                                      "尚未核对完整" if conflicts or any(x["match"] is None for x in checks)
+                                      else "已识别项一致")
                 row["text_scope"] = "只核对本轮记录。未识别读数需澄清，文字推论和题意仍须独立审查。"
                 issues.extend(conflicts)
     elif "values" in a or "prediction" in a:

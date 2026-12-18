@@ -27,9 +27,10 @@ def prepare(request, origin=None, overrides=None, *, copies=None):
     check(all(type(site[k]) is int for k in ("head", "query", "target")) and
           type(site["required"]) in (float, int) and 0 < site["required"] < 1, "位置或目标份额无效")
     plan["environment"] = configure_device(request, dtypes, getattr(module, "PACKAGES", ()))
-    plan.update(schema=2, request_sha256=digest(request), origin_sha256=digest(origin),
+    plan.update(schema=3, request_sha256=digest(request), origin_sha256=digest(origin),
                 comparison={d: TOLERANCE[d] for d in dtypes})
     module.configure(plan)
+    site["intervention_check"] = "projection-v1"
     site["context_atol"] = {d: TOLERANCE[d] for d in dtypes}
     if "claims_spec" in plan:
         from tools.claim_spec import registered
@@ -73,7 +74,7 @@ def assess(folder, plan, overrides=None):
 
 def audit(folder, overrides=None):
     plan, saved = replay(folder, verbose=False)
-    check(plan.get("schema") == 2, "旧版存档已过期，历史复算请用 loyatrace audit")
+    check(plan.get("schema") == 3, "旧版存档已过期，历史复算请用 loyatrace audit")
     result = assess(folder, plan, overrides)
     check(digest(result) == digest(saved), "存档结论与独立复算不符")
     print("存档与当前输入、张量和环境一致，未重跑模型", folder)

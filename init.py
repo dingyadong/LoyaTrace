@@ -1,7 +1,9 @@
 """为 LoyaTrace 创建本地登记表。可选演示只在本机生成。"""
 import argparse
+import subprocess
+import sys
 
-from verify import REGISTRY, ROOT, SOURCES, STUDIES, pin, write_json
+from verify import REGISTRY, ROOT, SOURCES, STUDIES, Rejected, confirm_version, environment, pin, write_json
 
 
 def demo():
@@ -32,7 +34,20 @@ def demo():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true", help="额外创建一个数学示例和一组合成输入")
+    parser.add_argument("--lean", help="仅限首次初始化，显式选择已安装的 Lean，如 4.37.0-rc2")
     args = parser.parse_args()
+    if args.lean:
+        if REGISTRY.exists() or SOURCES.exists() or any(STUDIES.glob("*/study.json")):
+            parser.error("仅首次初始化可指定版本，已有课题请使用 migrate")
+        data = f"leanprover/lean4:v{args.lean}\n".encode()
+        try:
+            lean, env, expected = environment({"lean-toolchain": data, "Spec.lean": b""}, sys.stdout)
+            version = subprocess.check_output([str(lean), "--version"], env=env, text=True, timeout=30).strip()
+            confirm_version(version, expected)
+        except (Rejected, OSError, subprocess.SubprocessError) as exc:
+            parser.error(str(exc))
+        (ROOT / "lean-toolchain").write_bytes(data)
+        print("已选用", version, "。仅核对编译器，使用 Mathlib 或 TorchLean 需要匹配的依赖。")
     for path in (REGISTRY, SOURCES):
         if not path.exists():
             with path.open("x", encoding="utf-8") as f:
